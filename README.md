@@ -8,10 +8,6 @@ harness to validate those.
 
 Click [here](./artifacts/report.pdf) to read the report in its current form.
 
-## Building
-
-On every push to master, typst builds the doc and stores it in `artifacts/report.pdf`.
-
 ## AI Use
 
 I use Claude to generate some figures within my reports. The prompts I use to get
