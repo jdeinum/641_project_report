@@ -831,11 +831,324 @@ and every result in this report covers bugs 1 to 4 only. @sec:future describes
 how the analysis could be extended to handle it.
 
 
-== Building the Analytical Models
+== Building the Analytical Models <sec:analytical>
 
-How I computed the exact probability for each bug by hand.
+The exact probability $p_b$ that a single run exposes a bug is computed in one
+of two ways, depending on whether the scheduler is one of the three Markovian
+policies or PCT. Both are built on the same `step` function the seeded runs use.
+I illustrate both methods with a simplified version of bug 4, keeping only the
+steps that touch the device's pending notification flag. The driver kicks the
+device and then waits for an interrupt, while the buggy device clears any
+pending notification and then waits for a kick, serving the request once it is
+woken. The driver's earlier steps (writing the descriptor, the ring and
+`avail.idx`, and reading `avail_event`) never touch the flag, so they only delay
+the kick and cannot change the outcome. If the kick lands before the clear, it
+is discarded, and both sides wait forever.
 
-== Running the Simulation
+=== Markovian Policies
+
+Under a policy, the next step depends only on the current global state (and the
+last task, for sticky), so a run is a walk on a Markov chain whose states are
+the reachable global states. The harness builds this chain explicitly, with a
+breadth first search from the initial state. For each state it asks the policy
+for its distribution over the enabled tasks, clones the state once per task, and
+steps the clone. Since states are hashable values (@sec:sans-io), every
+successor is looked up in a hash table, and a state that has already been seen
+is merged with its earlier copy instead of being explored again. Two transitions
+into the same successor are merged by adding their probabilities. For sticky,
+the key is the pair of the state and the task that took the last step, which at
+most doubles the number of states, while the other policies leave the last task
+out of the key. The search stops at the terminal states: a clean end, a
+deadlock, or a fault.
+
+Merging is what keeps the analysis tractable. The number of schedules grows
+exponentially in the run length, but many schedules pass through the same global
+state, so the graph stays small: at a queue size of 2 and 6 requests, the graphs
+for bugs 1 to 4 have between 32,839 and 61,720 states, even though their longest
+runs exceed 117 steps.
+
+To solve the chain, let $h(s)$ be the probability that a run starting from state
+$s$ ends in a state exposing the bug. In one step, the run moves to some
+successor $t$ with probability $P(s -> t)$, and from there its chance is $h(t)$,
+so
+
+$
+  h(s) = cases(
+    1 & "if" s "exposes the bug",
+    0 & "if" s "is any other terminal state",
+    sum_t P(s -> t) dot h(t) & "otherwise",
+  )
+$
+
+and $p_b = h(s_0)$, where $s_0$ is the initial state. This is the standard
+absorption probability of an absorbing Markov chain @grinstead1997introduction.
+It avoids summing over every path separately, since $h(t)$ is computed once and
+shared by every path through $t$. @fig:markov solves the simplified bug 4 by
+hand.
+
+// AI Prompt:
+// Please provide me with a figure of the simplified bug 4 Markov chain from
+// the MarkovChain.vue slide component: the start state branches on the
+// driver's kick and the device's clear with probability 1/2 each, one branch
+// deadlocks and the other serves the request. Label each node with both
+// tasks' next steps and the pending flag, label each edge with the task, its
+// step and its probability, and write h under each node. Use fletcher.
+
+#{
+  // a state: both tasks' next steps, the pending flag, and h underneath
+  let st(top, bot, hv) = box(width: 2.5cm, align(center, stack(
+    spacing: 3pt,
+    text(size: 0.7em, top),
+    text(size: 0.75em, weight: "bold", bot),
+    text(size: 0.75em, $h = #hv$),
+  )))
+  let lbl(body) = text(size: 0.7em, body)
+  let bug = red.darken(20%)
+  let ok = green.darken(30%)
+  figure(
+    kind: image,
+    diagram(
+      spacing: (1.6cm, 0.9cm),
+      node-stroke: 0.6pt,
+      node-shape: rect,
+      node-corner-radius: 3pt,
+      node(
+        (0, 1),
+        st([drv: kick · dev: clear], [pending = 0], $1 / 2$),
+        name: <s0>,
+        stroke: 1.2pt,
+      ),
+      node((1, 0), st([drv: wait · dev: clear], [pending = 1], $1$), name: <a>),
+      node((1, 2), st([drv: kick · dev: wait], [pending = 0], $0$), name: <b>),
+      node(
+        (2, 0),
+        st([both waiting], text(fill: bug)[deadlock], $1$),
+        name: <bug>,
+        stroke: bug,
+      ),
+      node((2, 2), st([drv: wait · dev: wake], [pending = 1], $0$), name: <c>),
+      node(
+        (3, 2),
+        st([request served], text(fill: ok)[clean end], $0$),
+        name: <ok>,
+        stroke: ok,
+      ),
+      edge(<s0>, <a>, "-|>", lbl[$T_1$ kick, $1 / 2$], label-side: left),
+      edge(<s0>, <b>, "-|>", lbl[$T_2$ clear, $1 / 2$], label-side: right),
+      edge(<a>, <bug>, "-|>", lbl[$T_2$ clear, $1$], label-side: left),
+      edge(<b>, <c>, "-|>", lbl[$T_1$ kick, $1$], label-side: right),
+      edge(<c>, <ok>, "-|>", lbl[$T_2$ serve, $1$], label-side: right),
+    ),
+    caption: [The simplified bug 4 under the uniform policy, starting from the
+      bold state. $T_1$ is the driver and $T_2$ the device. Solving backwards
+      from the terminal states gives
+      $h(s_0) = 1/2 dot 1 + 1/2 dot 0 = 1/2 = p_b$.],
+  )
+} <fig:markov>
+
+The harness solves the recurrence in two steps. First, it searches backwards
+from the bug states to find every state that can reach one, and sets $h = 0$ for
+the rest. Second, if the remaining states form an acyclic graph, it visits them
+in reverse topological order, using Kahn's algorithm run backwards from the bug
+states. Each $h(t)$ on the right hand side is then final by the time $h(s)$ is
+computed, so one pass over the edges gives the exact answer. The model's
+progress counters (requests posted, served and reclaimed) only ever grow, so
+every planted bug is solved this way. If a cycle remains, the harness falls back
+to writing the recurrence for every remaining state at once as the linear system
+$(I - Q) h = b$, where $Q$ holds the transitions between those states and $b$
+the probability of stepping straight into a bug state, and solves it with
+Gaussian elimination.
+
+The same kind of backwards pass over the graph also yields two other quantities:
+the longest run from $s_0$, which is the $k$ used for PCT (@sec:schedulers), and
+the expected number of steps in a run, $T(s) = 1 +
+sum_t P(s -> t) dot T(t)$ with $T = 0$ at terminal states.
+
+=== PCT
+
+PCT does not induce a Markov chain over global states (@sec:schedulers), but its
+randomness is finite. A run is fully determined by its priority order, one of
+$n!$, and its change points $k_1, dots, k_(d-1)$, each one of $k$ values, and
+every one of these $n! dot k^(d - 1)$ combinations is equally likely. The
+harness therefore runs the model once per combination, using the seeded runs'
+PCT scheduler with its choices fixed rather than sampled, and
+
+$ p_b = "runs that expose the bug" / (n! dot k^(d - 1)). $
+
+@tab:pct-example does this for the simplified bug 4 with $n = 2$, $d = 2$ and
+$k = 3$, the length of its longest run. When the driver starts with the higher
+priority, it kicks first and the device then discards the kick, whatever the
+change point. When the device starts with the higher priority, it clears before
+the driver can kick. A change point only demotes a task that is about to wait
+anyway, so it never changes the outcome. Three of the six runs deadlock, so
+$p_b = 1 \/ 2$, the same as under the uniform policy. This bug only needs the
+kick ordered before the clear, so it has depth 1, and $1 \/ 2$ is exactly PCT's
+bound $1 \/ n$: the priority order alone decides the outcome.
+
+#figure(
+  text(size: 0.9em, table(
+    columns: 4,
+    align: (left, center, center, center),
+    stroke: none,
+    inset: (x: 6pt, y: 4pt),
+    table.hline(),
+    table.header[*On top first*][$k_1 = 1$][$k_1 = 2$][$k_1 = 3$],
+    table.hline(stroke: 0.5pt),
+    [$T_1$ (driver)],
+    [kick, clear: *deadlock*],
+    [kick, clear: *deadlock*],
+    [kick, clear: *deadlock*],
+
+    [$T_2$ (device)],
+    [clear, kick, serve: ok],
+    [clear, kick, serve: ok],
+    [clear, kick, serve: ok],
+    table.hline(),
+  )),
+  caption: [Every PCT run of the simplified bug 4 with $d = 2$ and $k = 3$. Each
+    cell is one whole run with probability $1 \/ 6$, and three of them deadlock,
+    so $p_b = 3 \/ 6 = 1 \/ 2$.],
+) <tab:pct-example>
+
+The cost is one full run per combination, and the number of combinations grows
+by a factor of $k$ with each extra change point. For the real model, with $k$
+between 117 and 294 depending on the configuration, $d = 2$ needs a few hundred
+runs, $d = 3$ tens of thousands, and $d = 4$ at $k = 294$ about
+$2 dot 294^3 approx 51$ million.
+
+== Running the Simulation <sec:running>
+
+=== Checking the Harness
+
+Before running any experiments, I checked the harness's exact probabilities
+against closed forms derived by hand for bug 4, which is simple enough to solve
+on paper. The bug is exposed exactly when the driver's first five steps (write
+the descriptor, the ring entry and `avail.idx`, read `avail_event`, and kick)
+all happen before the device's first step, its clear. None of these steps block,
+so both tasks stay enabled throughout, and each of the five scheduling decisions
+must pick the driver. This gives
+
+$
+  p_b^"uniform" = (1/2)^5 = 1/32, quad
+  p_b^"biased" (p) = p^5, quad
+  p_b^"sticky" (s) = s^4 / 2, quad
+  p_b^"PCT" (d) = 1/2 ((k - 4) / k)^(d - 1),
+$
+
+whatever the queue size and request count. Uniform and biased pick the driver
+with probability $1 \/ 2$ and $p$ at each of the five decisions. Sticky picks
+uniformly on the first step, since no task has run yet, and must then keep the
+driver four times in a row. Under PCT, the driver must start with the higher
+priority, which happens with probability $1 \/ 2$, and none of the $d - 1$
+change points may land on steps 1 to 4, since that would demote the driver
+before its kick. A change point at step 5 demotes it only after the kick, which
+is harmless, and if the device starts with the higher priority it clears first
+and no change point can undo that.
+
+The harness's exact $p_b$ matched each of these closed forms to within
+$10^(-12)$, for four combinations of queue size and request count, five values
+each of $p$ and $s$ between 0.1 and 0.9, and PCT depths 1 to 4. The same values
+appear in the full results: bug 4's $p_b$ under uniform is $1 \/ 32$ in every
+configuration, biased(0.95) gives $0.95^5 approx 0.774$, sticky(0.8) gives
+$0.8^4 \/ 2 = 0.2048$, and PCT at depth 1 gives exactly $1 \/ 2$ (@tab:results).
+
+=== Experiments
+
+The campaign consists of three experiments, each run over every planted bug and
+written to its own CSV, with a manifest recording the commit and parameters
+(@sec:determinism):
+
+- *PCT bound:* exact PCT $p_b$ at every depth from 1 to 4, against the bound
+  $1 \/ (n k^(d - 1))$, as the number of requests $r$ (and with it $k$) grows,
+  from 1 to 14 requests at a queue size of 2, and from 1 to 12 at a queue size
+  of 4.
+- *Policies:* exact $p_b$ under uniform, and under biased($p$) and sticky($s$)
+  for $p, s in {0.05, 0.10, dots, 0.95}$, at queue sizes 2 and 4 with 3, 6 and 9
+  requests.
+- *Validation:* seeded runs of every scheduler, compared against the exact
+  $p_b$, described next.
+
+=== Validating the Exact Probabilities
+
+The validation experiment covers every combination of queue size 2 or 4, 3 or 6
+requests, the four bugs, and nine schedulers: uniform, biased(0.25),
+biased(0.75), sticky(0.25), sticky(0.8) and PCT at depths 1 to 4, for 144
+combinations in total. For each, it runs consecutive seeds until 1000 runs have
+exposed the bug, up to a cap of 200 million runs, and estimates
+$hat(p)_b = 1000 \/ N$, where $N$ is the number of runs taken. Each run is
+capped at $k$ steps, which never truncates a run, since $k$ is the longest
+possible run. When the exact $p_b$ is zero, it instead runs one million seeds,
+all of which must finish cleanly.
+
+Running until a fixed number of failures $f$, rather than for a fixed number of
+runs, gives every estimate roughly the same relative precision, whatever $p_b$
+is. The number of runs $N$ needed for $f$ failures is a sum of $f$ independent
+Geometric($p_b$) variables, one for the runs up to each failure, so its mean and
+variance follow from the Geometric's by linearity of expectation and the
+additivity of variance for independent variables
+@harcholbalter2013performance[47--56]. From these, the relative standard error
+of $hat(p)_b$ is approximately
+
+// NOTE: I am not sure I like the explanation of the negative binomial and
+// determining if the results are expected or due to sampling error.
+
+$
+  sigma_"rel" = sqrt((1 - p_b) / f) <= 1 / sqrt(1000) approx 3.2%,
+$
+
+which is largest for the smallest $p_b$ and falls to about 2.2% at $p_b = 0.5$.
+
+This matters because the exact values span almost five orders of magnitude, from
+$1.6 dot 10^(-5)$ to $0.5$. A fixed number of runs would give a very precise
+estimate of the largest and almost no failures at all for the smallest.
+
+12 of the 144 combinations have an exact $p_b$ of zero, all of them PCT at depth
+1 on bugs 1 to 3, and none of their one million runs failed. For the other 132,
+@tab:validation summarizes how far each estimate is from the exact value. Every
+estimate is within 7.1% of the exact $p_b$, and the mean signed error is
+$-0.3%$, so the estimates show no bias.
+
+To judge whether errors of this size are expected, I scale each one by its
+standard deviation, $z = (hat(p)_b - p_b) \/ (p_b sigma_"rel")$. The largest
+error is bug 3 under sticky(0.8) at a queue size of 2 with 6 requests, where
+$p_b = 0.03100$ and the 1000th failure came at run $N = 30129$, against an
+expected $E[N] = 1000 \/ 0.03100 approx 32261$:
+
+$
+  hat(p)_b = 1000 / 30129 approx 0.03319, quad
+  (hat(p)_b - p_b) / p_b approx 7.08%, \
+  sigma_"rel" = sqrt((1 - 0.03100) / 1000) approx 3.11%, quad
+  z approx 7.08 / 3.11 approx 2.27 .
+$
+
+Across all 132, this is the largest $|z|$, and 3 of 132 (2.3%) fall outside
+$plus.minus 1.96$, against the 5% expected by chance. The expected largest
+absolute value of 132 independent standard normal draws is about 2.8, so the
+errors are consistent with correct sampling. The exact solver and the harness
+therefore agree, and I use the exact values for every result that follows.
+
+#figure(
+  text(size: 0.9em, table(
+    columns: 4,
+    align: (left, right, right, right),
+    stroke: none,
+    inset: (x: 6pt, y: 4pt),
+    table.hline(),
+    table.header[*Scheduler*][*Combinations*][*Mean $|$error$|$*][*Max
+    $|$error$|$*],
+    table.hline(stroke: 0.5pt),
+    [uniform], [16], [2.0%], [6.2%],
+    [biased], [32], [2.4%], [5.6%],
+    [sticky], [32], [3.6%], [7.1%],
+    [PCT], [52], [2.0%], [6.4%],
+    table.hline(stroke: 0.5pt),
+    [all], [132], [2.5%], [7.1%],
+    table.hline(),
+  )),
+  caption: [Relative error $|hat(p)_b - p_b| \/ p_b$ of the sampled estimate,
+    over the 132 combinations with a non-zero exact $p_b$, with each estimate
+    taken from seeded runs until 1000 failures.],
+) <tab:validation>
 
 = Results
 
