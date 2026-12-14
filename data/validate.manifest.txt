@@ -1,0 +1,7 @@
+preset:     Full
+commit:     c2a58dfc4f10d6fda028b9f1036c3b8c64a2108b-dirty
+max_states: 20000000
+jobs:       16
+rows:       144
+took:       2m51s
+experiment: Validate { queue_sizes: [2, 4], requests: [3, 6], biased: [0.25, 0.75], sticky: [0.25, 0.8], max_depth: 4, failures: 1000, max_runs: 200000000, zero_runs: 1000000, seed: 0 }

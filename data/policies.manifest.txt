@@ -1,0 +1,7 @@
+preset:     Full
+commit:     c2a58dfc4f10d6fda028b9f1036c3b8c64a2108b-dirty
+max_states: 20000000
+jobs:       16
+rows:       936
+took:       1m05s
+experiment: Policies { queue_sizes: [2, 4], requests: [3, 6, 9], step: 0.05 }

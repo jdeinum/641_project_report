@@ -1150,12 +1150,244 @@ therefore agree, and I use the exact values for every result that follows.
     taken from seeded runs until 1000 failures.],
 ) <tab:validation>
 
-= Results
+= Results <sec:results>
 
-Which methods were the best at finding bugs for virtqueues? For PCT, how tight
-was the lower bound to the exact probability of finding the bug?
+All values in this section are exact, computed as described in @sec:analytical
+from the campaign in @sec:running. The raw results are in the `data` directory
+of this report's repository. @tab:results gives an overview at a queue size of 2
+with 6 requests, a configuration large enough for every bug to show its typical
+behavior, with every state graph at or below 61,720 states.
 
-= Limitations
+#figure(
+  text(size: 0.85em, table(
+    columns: 10,
+    align: (
+      center,
+      center,
+      right,
+      right,
+      right,
+      right,
+      right,
+      right,
+      right,
+      right,
+    ),
+    stroke: none,
+    inset: (x: 4pt, y: 4pt),
+    table.hline(),
+    table.header(
+      [*\#*],
+      [*$d$*],
+      [*States*],
+      [*$k$*],
+      [*Uniform*],
+      [*Best biased*],
+      [*Sticky(0.8)*],
+      [*PCT($d$)*],
+      [*Bound*],
+      [*Ratio*],
+    ),
+    table.hline(stroke: 0.5pt),
+    [1], [2], [32,839], [117], [0.101], [0.268 (0.80)], [0.133], [0.0214],
+    [0.00427], [5],
+    [2], [2], [39,547], [117], [0.156], [0.625 (0.90)], [0.214], [0.0427],
+    [0.00427], [10],
+    [3], [2], [61,720], [126], [0.0120], [0.0683 (0.80)], [0.0310], [0.00397],
+    [0.00397], [1],
+    [4], [1], [56,538], [118], [0.0313], [0.774 (0.95)], [0.205], [0.500],
+    [0.500], [1],
+    table.hline(),
+  )),
+  caption: [Exact $p_b$ of each scheduler at a queue size of 2 with 6 requests.
+    $d$ is the bug's estimated depth, which is also the smallest depth at which
+    PCT finds it, and PCT and the bound are both at that depth. Best biased
+    gives the best $p$ from the sweep in parentheses. Ratio is PCT's exact $p_b$
+    divided by its bound.],
+) <tab:results>
+
+== Which Scheduler Finds the Bugs Best?
+
+Skewed schedules outperform uniform in every configuration. Overall, 24
+combinations of bug, queue size (2 or 4) and request count (3, 6 or 9), the best
+biased($p$) finds the bug between 2.3 and 24.8 times as often as uniform, and it
+is also better than the best sticky($s$) in everyone of them. @fig:policy-sweep
+shows the whole sweep for the configuration in @tab:results. Bug 4 illustrates
+why. It needs the driver's first five steps to run before the device's first,
+which biased($p$) achieves with probability $p^5$, so $p = 0.95$ gives 0.774
+against uniform's $1 \/ 32$. Most of the other bugs have the same shape: a short
+sequence of steps on one side has to fit between two steps of the other, and a
+lopsided schedule makes long uninterrupted sequences far more likely, as in
+@alg:conc-bug.
+
+// AI Prompt:
+// Please provide me with a figure of two log scale plots side by side, of the
+// exact p_b against the biased parameter p and the sticky parameter s, one
+// line per bug, at queue size 2 and 6 requests, read from data/policies.csv.
+// Use lilaq.
+
+#{
+  let rows = csv("data/policies.csv", row-type: dictionary)
+  let marks = ("o", "s", "^", "d")
+  let sweep(policy, xlabel) = lq.diagram(
+    width: 5.6cm,
+    height: 4.6cm,
+    yscale: "log",
+    ylim: (1e-7, 1),
+    xlabel: xlabel,
+    ylabel: $p_b$,
+    legend: (position: bottom + right),
+    ..range(1, 5).map(b => {
+      let pts = rows.filter(r => (
+        r.number == str(b)
+          and r.queue_size == "2"
+          and r.requests == "6"
+          and (r.policy == policy or r.policy == "uniform")
+      ))
+      let pts = pts.sorted(key: r => float(r.param))
+      lq.plot(
+        pts.map(r => float(r.param)),
+        pts.map(r => float(r.p_b)),
+        mark: marks.at(b - 1),
+        mark-size: 3pt,
+        label: [Bug #b],
+      )
+    }),
+  )
+  figure(
+    grid(
+      columns: 2,
+      column-gutter: 1.2em,
+      sweep("biased", [biased $p$ (driver's share)]),
+      sweep("sticky", [sticky $s$ (chance to stay)]),
+    ),
+    caption: [Exact $p_b$ under biased($p$) and sticky($s$) at a queue size of 2
+      with 6 requests, for $p, s in {0.05, 0.10, dots, 0.95}$. Both equal
+      uniform at $0.5$.],
+  )
+} <fig:policy-sweep>
+
+However, the direction of the skew matters. In 18 of the 24 combinations the
+best $p$ is between 0.8 and 0.95, favoring the driver. In the other 6 it is
+between 0.25 and 0.35, favoring the device: bugs 1 and 2 at a queue size of 4
+with 3 requests, and bug 3 at a queue size of 4 with any request count or at a
+queue size of 2 with 3 requests. Biasing the wrong way is far worse than not
+biasing at all: at a queue size of 4 with 3 requests, biased(0.95) finds bug 1
+with probability $5.3 dot 10^(-12)$, against uniform's $7.8 dot 10^(-3)$.
+Without knowing which side a bug needs to run ahead, a tester cannot pick $p$
+safely.
+
+Sticky is the safer choice. It favors neither side, only longer runs of
+whichever side is already running, and in every combination its best $s$ lies
+between 0.75 and 0.95. Sticky(0.8) beats uniform in all 24, by 1.2 to 6.6 times,
+and its worst cases are all at small $s$, where the scheduler switches almost
+every step.
+
+PCT, even at a bug's own depth, mostly loses to uniform. It wins in only 11 of
+the 24 combinations: all 6 for bug 4, where it finds the bug in half of all runs
+(16 times as often as uniform), 3 for bug 3, and one each for bugs 1 and 2, both
+at a queue size of 4 with 3 requests. In the rest, uniform wins by up to 8
+times. The difference lies in how each scheduler scales with run length. PCT at
+depth $d$ has $d - 1$ preemptions to spend per run, however long the run is,
+while a random scheduler can switch at every step, and so gets roughly a fresh
+chance at each request. Under uniform, bug 1 goes from 0.031 at 3 requests to
+0.101 at 6 and 0.170 at 9, while PCT at depth 2 only goes from 0.017 to 0.021
+and 0.023. For bug 3 at a queue size of 2, PCT at depth 2 becomes less effective
+as runs get longer, since its single change point has to land on one specific
+step out of $k$.
+
+== How Loose Is PCT's Bound?
+
+Every ratio between PCT's exact $p_b$ and its bound is a whole number
+(@tab:results). With two threads, $n! = n$, so each of PCT's $n k^(d - 1)$
+equally likely choices of priority order and change points has probability
+exactly equal to the bound $1 \/ (n k^(d - 1))$. The ratio is therefore the
+number of those choices that expose the bug, and the bound is the worst case in
+which only one of them does.
+
+At a bug's own depth, the bound is reasonably close. Bugs 3 and 4 at a queue
+size of 2 meet the bound exactly at every request count: there is a single
+winning choice. Bug 3 at a queue size of 4 has at most 3. For bugs 1 and 2 the
+number of winning choices grows by one and two per request respectively, from 1
+and 2 at 2 requests to 13 and 26 at 14. At the right depth, PCT's bound is
+therefore never more than 26 times too low in any configuration I ran.
+
+Overshooting the depth, however, makes the bound far looser. Adding a change
+point divides the bound by $k$, but barely changes the true $p_b$: it rises a
+little for bugs 1 to 3, which gain another chance to preempt, and falls a little
+for bug 4, whose kick can now be preempted (@fig:looseness a). The ratio
+therefore grows by about $k$ with each extra change point. Overshooting by a
+single depth already puts the bound 114 to 1,763 times below the true value at
+$k approx 120$, and at depth 4 it is between 42 thousand and 1.5 million times
+too low. Since $k$ grows with the length of a run, so does the gap.
+@fig:looseness b shows it at depth 4 as the request count grows, reaching 18.8
+million for bug 4 at 14 requests ($k = 270$).
+
+// AI Prompt:
+// Please provide me with a figure of two log scale plots side by side, read
+// from data/pct_bound_q2.csv: (a) the ratio of PCT's exact p_b to its bound
+// against the depth d at 6 requests, and (b) the same ratio at depth 4 against
+// the run length k, one line per bug. Use lilaq.
+
+#{
+  let rows = csv("data/pct_bound_q2.csv", row-type: dictionary).filter(r => (
+    float(r.p_b) > 0
+  ))
+  let marks = ("o", "s", "^", "d")
+  let panel(xlabel, xscale, pick, x, legend) = lq.diagram(
+    width: 5.6cm,
+    height: 4.6cm,
+    yscale: "log",
+    xscale: xscale,
+    xlabel: xlabel,
+    ylabel: [exact $p_b$ / bound],
+    legend: legend,
+    ..range(1, 5).map(b => {
+      let pts = rows.filter(r => r.number == str(b) and pick(r))
+      lq.plot(
+        pts.map(x),
+        pts.map(r => float(r.ratio)),
+        mark: marks.at(b - 1),
+        mark-size: 3pt,
+        label: [Bug #b],
+      )
+    }),
+  )
+  figure(
+    grid(
+      columns: 2,
+      column-gutter: 1.2em,
+      panel(
+        [(a) PCT depth $d$, at 6 requests],
+        "linear",
+        r => r.requests == "6",
+        r => int(r.depth),
+        (position: top + left),
+      ),
+      panel(
+        [(b) run length $k$, at $d = 4$],
+        "linear",
+        r => r.depth == "4",
+        r => int(r.k),
+        none,
+      ),
+    ),
+    caption: [How far PCT's exact $p_b$ is above its bound $1 \/ (n k^(d - 1))$,
+      at a queue size of 2. A ratio of 1 means the bound is exact. Both panels
+      share the legend in (a).],
+  )
+} <fig:looseness>
+
+In practice, this makes the bound hard to use. It is only informative at a bug's
+exact depth, and that depth is not known in advance. Choosing $d$ too low gives
+$p_b = 0$ (PCT at depth 1 never finds bugs 1 to 3), while choosing it too high
+gives a slightly better $p_b$ and a bound that says almost nothing about how
+many runs are needed. Since #cite(
+  <lu2008learning>,
+  form: "author",
+) found that most real bugs need at most four ordered accesses, a depth of 2 or
+3 is a reasonable choice, and that is already enough to overshoot the planted
+depth 1 bug by a factor of $k$.
 
 Sequential consistency
 #bibliography(

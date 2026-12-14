@@ -1,0 +1,7 @@
+preset:     Full
+commit:     c2a58dfc4f10d6fda028b9f1036c3b8c64a2108b-dirty
+max_states: 20000000
+jobs:       16
+rows:       192
+took:       4m44s
+experiment: PctBound { queue_sizes: [4], requests: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], max_depth: 4 }
