@@ -1,5 +1,6 @@
 #import "@preview/lovelace:0.3.1": *
 #import "@preview/fletcher:0.5.8" as fletcher: diagram, edge, node
+#import "@preview/lilaq:0.6.0" as lq
 #set heading(numbering: "1.")
 #show link: it => underline(text(fill: blue.darken(20%), it))
 
@@ -41,7 +42,7 @@ counter, and one that resets it (although with a bug):
       + *end*
     ],
   ),
-  caption: [A simple concurrency bug. Initially $C = 1$;],
+  caption: [A simple concurrency bug. Initially $C = 1$.],
 ) <alg:conc-bug>
 
 To hit the bug, thread 1 must be scheduled 10 times in a row, and assuming both
@@ -447,7 +448,7 @@ Given $n$ threads executing at most $k$ steps in total, PCT works as follows:
 + Pick $d - 1$ priority change points $k_1, dots, k_(d-1)$ uniformly at random
   from $[1, k]$.
 + At each step, run the enabled thread with the highest priority. When the
-  execution reaches step $k_i$, lower the running thread's priority to $i$.
+  execution reaches step $k_i$, lower the running thread's priority to $d - i$.
 
 For a bug of depth $d$, each run finds it with probability at least
 $ 1 / (n k^(d - 1)), $
@@ -468,29 +469,214 @@ questions I answer.
 
 == Methodology
 
-How do I plan to reach my goal? What is my approach? What did I deliberately
-leave out of scope? Which strategies did I choose and why?
+My approach has four parts. First, I build a harness that runs a driver and a
+device over one simulated split virtqueue, with every scheduling decision made
+by a seeded scheduler. Second, I plant four real bugs, described in @sec:bugs, into the device, one at
+a time. Third, I compute the exact probability $p_b$ that a
+single run of each scheduler exposes each bug, by enumerating every reachable
+state of the model. Finally, I validate those exact values against seeded runs
+of the harness.
 
 === Building The Simulation
 
 ==== Sans IO State Machine <sec:sans-io>
 
-Why did I choose this approach?
+CHESS gets control of the schedule by intercepting calls to synchronization
+primitives in an existing program. I instead write the driver and the device as
+_sans-IO_ state machines, so neither accesses shared memory directly. Instead,
+each side declares the next operation it wants to perform, called an _effect_,
+and is later given the result. The harness
+owns the shared memory and decides when each effect happens. @fig:task shows the
+interface each side implements.
 
-==== System Invariants
+#figure(
+  ```rust
+  trait Task: Clone + Eq + Hash {
+      type Fault;
+      /// What this task does next. Depends only on `self`.
+      fn effect(&self) -> Effect;
+      /// Advance the task, given the outcome of its effect.
+      fn complete(&mut self, result: EffectResult);
+      /// A bug the task noticed about what it read, if any.
+      fn violation(&self) -> Option<Self::Fault>;
+  }
+  ```,
+  caption: [The interface the driver and the device implement (simplified).],
+) <fig:task>
 
-How do we detect faults?
+To take a step, the harness asks the chosen task for its effect, performs it
+against shared memory, and hands the result back through `complete`, which moves
+the task to its next program counter. The effects are listed in @tab:effects.
+Apart from `Halt`, each one is a single access to shared state, so each step is
+exactly one scheduling point. This gives a precise definition of a step, on which both $p_b$ and PCT's $k$
+depend.
 
-==== Schedulers
+#figure(
+  text(size: 0.9em, table(
+    columns: (auto, 1fr, auto),
+    align: (left, left, left),
+    stroke: none,
+    inset: (x: 5pt, y: 4pt),
+    table.hline(),
+    table.header[*Effect*][*Meaning*][*Enabled when*],
+    table.hline(stroke: 0.5pt),
+    [`Read`], [read 2, 4 or 8 bytes of guest memory], [always],
+    [`Write`], [write 2, 4 or 8 bytes of guest memory], [always],
+    [`ReadDescriptor`], [read a whole descriptor in one access], [always],
+    [`WriteDescriptor`], [write a whole descriptor in one access], [always],
+    [`Notify`], [kick the device, or interrupt the driver], [always],
+    [`Clear`], [discard a pending notification without blocking], [always],
+    [`Wait`],
+    [block until the other side notifies],
+    [a notification is pending],
+    [`Halt`], [the task has finished], [never],
+    table.hline(),
+  )),
+  caption: [The effects a task can ask for. Each is one scheduling point.],
+) <tab:effects>
 
-How are schedulers defined?
+I chose this design over intercepting calls for three reasons. First, the scheduler controls execution without any instrumentation. Because the
+tasks never run on their own, there are no threads to pause and no calls to
+intercept. The
+harness runs exactly one effect per step, in the order the scheduler picks, so
+memory is sequentially consistent by construction.
 
-==== Controlling Non-determinism
+Second, the entire global state is an ordinary value. The driver, the device, the shared
+memory, the two pending flags and a fault flag together make up the state of
+the system, and all of it can be cloned, compared and hashed. Two equal states have identical futures, so the harness can enumerate every reachable
+state, merge the ones it has already seen, and solve for $p_b$ exactly
+(@sec:analytical). This is much harder when the state lives in real threads.
 
-How do we ensure runs are repeatable?
+Third, the exact analysis and the seeded runs share the same step function, so
+any disagreement between them indicates a bug in the analysis or the sampling
+rather than a difference between two models.
+
+The main cost of this design is that each side has to be written by hand as a state machine with
+explicit program counters. The driver has 11 program counters (write a descriptor, write the
+available ring, publish `avail.idx`, read `avail_event`, kick, and so on), and the device has a comparable number, plus a few added by the planted bugs.
+Each program counter performs its local computation and then requests exactly
+one effect, mirroring CHESS's decision to execute local work atomically between
+scheduling points.
+
+==== Schedulers <sec:schedulers>
+
+A scheduler is consulted once per step, with the set of enabled tasks, and
+returns the one to run. I compare four schedulers, summarized in
+@tab:schedulers. The first three are _policies_: at each step, they assign a probability to each
+enabled task, based only on the set of enabled tasks and the task that ran
+last. When only one task is enabled, every policy runs it with probability 1, so
+their parameters only matter when both the driver and the device can step.
+
+#figure(
+  text(size: 0.9em, table(
+    columns: (auto, 1.4fr, 1fr),
+    align: (left, left, left),
+    stroke: none,
+    inset: (x: 5pt, y: 4pt),
+    table.hline(),
+    table.header[*Scheduler*][*Picks next, when both are enabled*][*Models*],
+    table.hline(stroke: 0.5pt),
+    [uniform], [each task with probability $1 \/ 2$], [a plain random walk],
+    [biased($p$)],
+    [the driver with probability $p$, the device with $1 - p$],
+    [one side running faster than the other],
+
+    [sticky($s$)],
+    [the task that ran last with probability $s$, the other with $1 - s$],
+    [long time slices],
+
+    [PCT($d$)],
+    [the enabled task with the highest priority, with $d - 1$ random priority
+      drops],
+    [a few badly timed preemptions],
+    table.hline(),
+  )),
+  caption: [The schedulers I compare.],
+) <tab:schedulers>
+
+*Uniform* is the random walk of @fig:sched-tree and serves as the baseline. *Biased($p$)* skews every decision towards one side, as if
+one side's processor were faster or less loaded. *Sticky($s$)* instead
+keeps running whichever task ran last: a switch happens with probability $1 - s$
+at each step, so the number of steps between switches is geometric with mean
+$1 \/ (1 - s)$. This resembles an operating system scheduler that gives each
+thread a time slice. Sticky picks uniformly on the first step, since no task has
+run yet. Both policies reduce to uniform at a parameter of $1 \/ 2$, so each sweep includes the baseline.
+
+Because all three depend only on the current global state (and, for sticky, the
+last task), a run is a Markov chain over global states, which is what allows
+$p_b$ to be computed exactly (@sec:analytical). Each policy is written once, as a function from the enabled
+set (and the last task) to a distribution. The analysis follows every branch of
+that distribution with its probability, and a seeded run samples one branch per
+step from the same function.
+
+*PCT($d$)* is not a policy in this sense. It draws all of its randomness up front (a priority order and $d - 1$ change
+points), after which the run is deterministic. Two runs that reach the same global state can choose differently
+because their hidden priorities differ, so PCT does not form a Markov chain over
+global states, and I handle it separately in @sec:analytical. I implemented it
+exactly as `RandS` in Figure 7 of #cite(
+  <burckhardt2010randomized>,
+  form: "author",
+), since that is the version for which the bound is proven. That version differs from
+simpler descriptions of PCT in three ways:
+
+- The change points $k_1, dots, k_(d-1)$ are drawn independently and uniformly
+  from $[1, k]$, so two of them can be equal.
+- Change point $k_i$ sets the thread's priority to $d - i$, based on its label
+  $i$ rather than its position in time. A later change point can therefore leave
+  a thread with a higher priority than an earlier one did.
+- The thread demoted at $k_i$ is the one that just took step $k_i$, even if it
+  is now blocked.
+
+Every initial priority ($d, dots, d + n - 1$) is above every priority a demotion
+can assign ($1, dots, d - 1$). PCT also needs $k$, the length of a run. If $k$
+is set too large, most change points land after the run has ended, and PCT
+effectively becomes a fixed priority scheduler. I set $k$ to the length of the
+longest run in the model's state graph, which the analysis computes anyway, so
+the bound $1 \/ (n k^(d - 1))$ I compare against uses the true worst case run
+length of each configuration.
+
+==== Controlling Non-determinism <sec:determinism>
+
+Following CHESS, I separate the two sources of nondeterminism in a run, inputs
+and interleavings, and fix the first so that the scheduler controls the second
+completely.
+
+The inputs are fixed. Every run starts from the same initial state: zeroed guest memory, the
+virtqueue laid out at address 0, and a fixed queue size $q$ and request count
+$r$. The driver posts exactly $r$ requests and both sides halt once they have
+all been reclaimed, so every run terminates, either at that point or earlier in
+a deadlock or a fault. Nothing in the model reads a clock or makes a system
+call.
+
+Interleavings are left entirely to the scheduler. Because the tasks are sans-IO
+state machines, the harness runs on a single operating system thread, and the
+scheduler's choice is the only
+decision made during a run. In particular, a notification never forces a switch:
+it only makes the waiting task enabled, and the scheduler decides when it runs.
+
+Every random choice a scheduler makes comes from one `ChaCha8Rng`,
+seeded with a single 64 bit integer at the start of the run. The policies draw
+one uniform number per step and pick a task from the distribution in
+@sec:schedulers, while PCT draws its priority order and all of its change points
+from the generator before the first step, and then uses no more randomness. I
+chose ChaCha8 over faster generators such as `SmallRng` because its output is fully specified and does not change across platforms or
+versions of the `rand` crate, so a seed reproduces the same run on any machine.
+Validation runs use consecutive seeds: run $i$ of an experiment uses seed
+$s_0 + i$.
+
+Each run also records its trace, the task chosen at every step. Running the
+same strategy with the same seed reproduces the trace exactly, so any failing
+run, such as one of the deadlocks counted during validation, can be replayed
+step by step and inspected.
+
+The exact analysis uses no randomness at all, and enumerates states in a fixed
+breadth first order, so it gives the same result on every run. Each experiment also writes a manifest alongside its results, recording its
+parameters and the commit it was built from (marked if the tree had uncommitted
+changes). Together with the dependency versions pinned in `Cargo.lock`, this
+means every number in @sec:results can be reproduced.
 
 
-=== Finding the Bugs to Plant
+=== Finding the Bugs to Plant <sec:bugs>
 
 To ensure my simulation had strong external validity, I chose to plant bugs that
 real virtqueue implementations have themselves run into. The bugs themselves are
@@ -508,8 +694,10 @@ files for commits that added or changed a fence. A fix was kept if the bug it
 repairs can be expressed with one driver, one device, and one queue, and if the
 model can observe its failure, either as a deadlock (a lost notification leaves
 both sides waiting) or as a fault raised by one side's checks (a stale
-descriptor or an out of range head). @tab:bugs summarizes the 5 bugs I found
-included their estimated depth. The bugs themselves are analyzed below.
+descriptor or an out of range head). @tab:bugs summarizes the 5 bugs I found and
+their estimated depth. Bugs 1 to 4 are planted in the model and used in every
+experiment. Bug 5 is a livelock, which the model cannot yet observe, so it is
+not planted (@sec:limitations). The bugs themselves are analyzed below.
 
 #figure(
   text(size: 0.9em, table(
@@ -562,19 +750,23 @@ included their estimated depth. The bugs themselves are analyzed below.
     [deadlock],
     [1],
 
-    [5],
-    [Drain loop that never advances `next_avail`],
-    [rust-vmm `vhost-device` \ #commit(
-        "rust-vmm/vhost-device",
-        "842abb0dff435bf2c0497f7a24e9f7e419c6098e",
-        short: 7,
-      ) (2026)],
-    [livelock],
-    [1],
+    ..(
+      [5],
+      [Drain loop that never advances `next_avail`],
+      [rust-vmm `vhost-device` \ #commit(
+          "rust-vmm/vhost-device",
+          "842abb0dff435bf2c0497f7a24e9f7e419c6098e",
+          short: 7,
+        ) (2026)],
+      [livelock \ (not yet planted)],
+      [1],
+    ).map(c => text(fill: gray.darken(30%), c)),
     table.hline(),
   )),
-  caption: [The planted bugs. The depth $d$ is estimated by hand from each fix,
-    and compared against the smallest PCT depth with a non-zero exact $p_b$.],
+  caption: [The bugs I found. Bugs 1 to 4 are planted in the model, and bug 5
+    (in grey) is not yet. The depth $d$ is estimated by hand from each fix, and
+    for the planted bugs is compared against the smallest PCT depth with a
+    non-zero exact $p_b$.],
 ) <tab:bugs>
 
 *Bug 1: missing full barrier when arming notifications.* Before waiting, the
@@ -622,9 +814,11 @@ sequential consistency.
 *Bug 5: livelock in the drain loop.* The `vhost-device-sound` event queue
 handler never consumed descriptors, so after re-enabling notifications the
 re-read always found pending entries and the loop never exited. This bug needs
-no particular interleaving, so it serves as a control whose $p_b$ is close to
-one, and it is the only planted bug that adds a cycle to the state graph, which
-exercises the linear solve rather than the acyclic one.
+no particular interleaving, so once planted it would serve as a control whose
+$p_b$ is close to one. However, it is also the only one of the five that adds a cycle to the state
+graph. A livelocked run cycles indefinitely without reaching a terminal state, so the analysis in @sec:analytical never counts it as exposing
+the bug, and the seeded runs would never end. I therefore leave it unplanted,
+and every result in this report covers bugs 1 to 4 only. @sec:future describes how the analysis could be extended to handle it.
 
 
 === Building the Analytical Models
