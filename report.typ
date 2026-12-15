@@ -1389,7 +1389,96 @@ many runs are needed. Since #cite(
 3 is a reasonable choice, and that is already enough to overshoot the planted
 depth 1 bug by a factor of $k$.
 
-Sequential consistency
+= Limitations <sec:limitations>
+
+Every result in this report is exact, but only for the model. The choices that
+keep the model small enough to solve exactly also limit how far the results
+carry over to real virtqueues.
+
+The first limitation is sequentially consistent memory. The harness performs one
+access at a time, in the order the scheduler picks, so every execution is an
+interleaving. The two weak memory bugs (bugs 1 and 3) are planted as the one
+reordering each missing barrier allows, which I chose by hand from the fix. A
+real weakly ordered processor such as ARM allows other reorderings too, and a
+bug that needs one of those cannot appear in the model. PCT's depth and bound
+are also defined over interleavings, so the bound comparison inherits the same
+restriction. #cite(
+  <gao2023probabilistic>,
+  form: "author",
+) extend PCT to weak memory models, and their approach could lift this
+restriction.
+
+The instances are also small. The campaign covers queue sizes of 2 and 4, and at
+most 14 requests. The largest state graphs already have about 5.8 million states
+and the full campaign needs around 32 GB of memory, so larger queues and longer
+runs are out of reach of exact enumeration. The trends in @sec:results are
+smooth in the request count, which suggests they extend to larger instances, but
+I have not verified this.
+
+Runs are bounded. A real device loops forever, while each run here ends after a
+fixed number of requests. Bounding the runs is what makes $p_b$ and PCT's $k$
+well defined, but it also unrolls the device's endless loop into a finite,
+acyclic graph, so behaviour that depends on cycles in the real system is out of
+scope. This is why bug 5, a livelock, is listed in @tab:bugs but not yet
+planted: a run that livelocks never reaches a terminal state, and so never
+counts as exposing the bug.
+
+The ring indices also never wrap. They are 16 bit counters that start at 0, and
+with at most 14 requests they never come near wrapping around at $2^16$. Bugs
+that only show at the wrap, such as an index compared without wrapping
+arithmetic, cannot be found.
+
+The bugs are planted in a model. Each one is my reading of a real fix, written
+into a model of the protocol, not the original code running in its VMM. The
+results describe how hard each bug's _shape_ is to hit, assuming the model
+captures it faithfully. The real code also has far more steps between the
+accesses that matter, which would raise $k$, and so lower PCT's bound, without
+necessarily changing which interleavings expose the bug. Some modelling choices
+are also coarser than hardware, such as reading and writing a whole descriptor
+in one step (@sec:sans-io).
+
+The model covers only part of the specification: one split virtqueue, with its
+notifications and event index suppression, between exactly one driver and one
+device. It leaves out the packed virtqueue, multiple queues, feature negotiation
+and device reset, and any bug that needs a third party, such as the `vhost`
+version of bug 4, which races registering the kick file descriptor against
+enabling the queue and needs a third task to express (@sec:learning).
+
+Finally, I compare only four schedulers, with biased and sticky swept over a
+single parameter. Other strategies, such as preemption bounded search or
+coverage guided schedulers, are not covered. The estimated depth of each bug was
+also chosen by hand from its fix. It agrees with the smallest depth at which
+PCT's exact $p_b$ is non-zero for every planted bug, but that only confirms the
+estimate within the model.
+
+= Future Work <sec:future>
+
+== Livelock
+
+Supporting bug 5 requires runs that can cycle. The state graph is then no longer
+acyclic, and a livelocked run cycles indefinitely without reaching a terminal
+state. I plan to find the graph's strongly connected components with Tarjan's
+algorithm, which runs in linear time. A _closed_ component, one that no edge
+leaves, traps every run that enters it, so if it completes no request it is a
+livelock, and it can be collapsed into a single terminal bug state. This removes
+those cycles, and the backwards pass of @sec:analytical then runs as before. Any
+cycles a run can still leave would need the linear solve, which the harness
+already falls back to. The seeded runs would validate the result as before, with
+a cap on run length to terminate livelocked runs.
+
+== Index Wrap
+
+Since the indices only matter modulo $2^16$, a queue that has already completed
+65,533 requests and is idle is a legal starting state. Starting every index
+(`avail.idx`, `used.idx`, both event fields and both sides' private copies) at
+an offset such as 65,533 means a run of only 6 requests crosses the wrap, with
+the same number of steps and the same number of states, since the offset only
+relabels them. Sweeping the offset moves the wrap to every point in a run. The
+correct protocol must give the same $p_b$ at every offset, which also serves as
+a check of the model, and a planted wrap bug, such as an index compared with a
+plain comparison instead of wrapping arithmetic, would then have an exact $p_b$
+like the other bugs.
+
 #bibliography(
   "references.bib",
   title: "References",
