@@ -1083,15 +1083,19 @@ all of which must finish cleanly.
 
 Running until a fixed number of failures $f$, rather than for a fixed number of
 runs, gives every estimate roughly the same relative precision, whatever $p_b$
-is. The number of runs $N$ needed for $f$ failures is a sum of $f$ independent
-Geometric($p_b$) variables, one for the runs up to each failure, so its mean and
-variance follow from the Geometric's by linearity of expectation and the
+is. The number of runs $N$ needed for $f$ failures follows a negative binomial
+distribution. It is the sum of $f$ independent Geometric($p_b$) variables, one
+for the runs up to each failure, so by linearity of expectation and the
 additivity of variance for independent variables
-@harcholbalter2013performance[47--56]. From these, the relative standard error
-of $hat(p)_b$ is approximately
+@harcholbalter2013performance[47--56],
 
-// NOTE: I am not sure I like the explanation of the negative binomial and
-// determining if the results are expected or due to sampling error.
+$
+  E[N] = f / p_b, quad "Var"(N) = (f (1 - p_b)) / p_b^2 .
+$
+
+The relative standard deviation of $N$ is therefore $sqrt("Var"(N)) \/ E[N] =
+sqrt((1 - p_b) \/ f)$, and since $hat(p)_b = f \/ N$, the relative standard
+error of $hat(p)_b$ is approximately the same,
 
 $
   sigma_"rel" = sqrt((1 - p_b) / f) <= 1 / sqrt(1000) approx 3.2%,
