@@ -386,7 +386,7 @@ though it explores a tiny fraction of the real system's state space. Every
 virtio device (network, block, console, vsock and so on) uses the same virtqueue
 transport between one driver and one device, so the same model applies to them.
 The bugs it cannot express fall into the remaining few percent, such as the
-`vhost` version of bug 4, which needs a third task.
+`vhost` version of bug 4 (@sec:bugs), which needs a third task.
 
 == CHESS <sec:chess>
 
@@ -464,10 +464,10 @@ bound depends only on $n$, $k$ and the bug's depth.
 The bound assumes sequential consistency, since depth is defined over
 interleavings. @gao2023probabilistic generalize PCT to weak memory models, where
 an execution can include behaviours that no interleaving produces. I instead
-keep sequential consistency and plant the two weak memory bugs (bugs 1 and 3) as
-explicit reorderings in the model. The bound is also only a lower bound, and how
-far the true probability is above it for the planted bugs is one of the
-questions I answer.
+keep sequential consistency and plant the two weak memory bugs (bugs 1 and 3,
+@sec:bugs) as explicit reorderings in the model. The bound is also only a lower
+bound, and how far the true probability is above it for the planted bugs is
+one of the questions I answer.
 
 
 = Methodology
