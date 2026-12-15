@@ -341,14 +341,15 @@ Finally, I limit myself to a small set of scheduling algorithms to analyze:
   @sec:schedulers)
 2. Probabilistic Concurrency Testing (see @sec:pct)
 
-= Goal / Problem Section
+= Research Questions
 
-The goal of my project is as follows:
+Given four real virtqueue bugs planted into a simplified model, I answer two
+questions:
 
-Given a set of hand planted real world bugs in a simplified model, determine
-which of the scheduling algorithms are the best at finding these bugs.
-Additionally, if any of the algorithms provide a lower bound, determine how
-loose the lower bound is.
++ Which scheduling algorithm exposes each bug with the highest probability in a
+  single run, and does the answer depend on the bug or the configuration?
++ PCT guarantees a lower bound on that probability. How far is the true
+  probability above the bound, and what makes it loose?
 
 = Prior Work
 
