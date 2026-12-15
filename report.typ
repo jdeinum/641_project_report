@@ -170,8 +170,8 @@ challenging, as the state space explodes with the number of threads $n$ and
 scheduling points $k$. To address this challenge, I do several things:
 
 First, I choose a protocol that can be well represented by 2 threads
-communicating over shared memory. Devices communiting with their respective
-Drivers fit this model well, and also have the benefit of being notiriously
+communicating over shared memory. Devices communicating with their respective
+Drivers fit this model well, and also have the benefit of being notoriously
 difficult to debug. I decided to use a _paravirtualized_ device, which is a
 device used in virtual machines to replace real physical hardware for
 performance benefits. The specific device I chose is a virtqueue, which follows
@@ -182,7 +182,7 @@ spec. @fig:virtqueue shows a simplified example of a virtqueue, consisting of
 the available ring, which the driver posts chains to for the device to analyze
 at a future point in time, (c) the used ring, which the device posts chains to
 for the driver to process at a later point in time, and (d), the notification
-mechanisms the driver and device use to notify eachother of events.
+mechanisms the driver and device use to notify each other of events.
 
 // AI Prompt:
 // Please provide me with a figure of a simplified split virtqueue between a
@@ -327,7 +327,7 @@ mechanisms the driver and device use to notify eachother of events.
 } <fig:virtqueue>
 
 Second, Devices can communicate with their respective drivers for an arbitrary
-amount of time. If we adopted this characterisic, the tree would be extremely
+amount of time. If we adopted this characteristic, the tree would be extremely
 deep as it would only revisited earlier states once the available and used
 indexes have wrapped around their boundary at 2^16. To address this, I limit the
 number of _lifecycles_ for the model, which specifies the number of chains
@@ -1156,7 +1156,7 @@ All values in this section are exact, computed as described in @sec:analytical
 from the campaign in @sec:running. The raw results are in the `data` directory
 of this report's repository. @tab:results gives an overview at a queue size of 2
 with 6 requests, a configuration large enough for every bug to show its typical
-behavior, with every state graph at or below 61,720 states.
+behaviour, with every state graph at or below 61,720 states.
 
 #figure(
   text(size: 0.85em, table(
@@ -1268,8 +1268,8 @@ lopsided schedule makes long uninterrupted sequences far more likely, as in
 } <fig:policy-sweep>
 
 However, the direction of the skew matters. In 18 of the 24 combinations the
-best $p$ is between 0.8 and 0.95, favoring the driver. In the other 6 it is
-between 0.25 and 0.35, favoring the device: bugs 1 and 2 at a queue size of 4
+best $p$ is between 0.8 and 0.95, favouring the driver. In the other 6 it is
+between 0.25 and 0.35, favouring the device: bugs 1 and 2 at a queue size of 4
 with 3 requests, and bug 3 at a queue size of 4 with any request count or at a
 queue size of 2 with 3 requests. Biasing the wrong way is far worse than not
 biasing at all: at a queue size of 4 with 3 requests, biased(0.95) finds bug 1
@@ -1277,7 +1277,7 @@ with probability $5.3 dot 10^(-12)$, against uniform's $7.8 dot 10^(-3)$.
 Without knowing which side a bug needs to run ahead, a tester cannot pick $p$
 safely.
 
-Sticky is the safer choice. It favors neither side, only longer runs of
+Sticky is the safer choice. It favours neither side, only longer runs of
 whichever side is already running, and in every combination its best $s$ lies
 between 0.75 and 0.95. Sticky(0.8) beats uniform in all 24, by 1.2 to 6.6 times,
 and its worst cases are all at small $s$, where the scheduler switches almost
