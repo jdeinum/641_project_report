@@ -58,7 +58,7 @@ with probability $1/2^10$, so the bug is extremely unlikely to show up
 consistently. The order in which threads run is decided by a _scheduling_
 policy. At each step, the scheduler picks an enabled thread to run. If no thread
 is enabled, the program has either completed or deadlocked. @fig:sched-tree
-shows a simplified view of the scheduler at one scheduling step $s$:
+shows a simplified view of the scheduler at one scheduling step $s$.
 
 // AI Prompt:
 // Please provide me with a figure of two small trees stacked vertically (not
@@ -163,14 +163,16 @@ communicating over shared memory. Devices communicating with their respective
 drivers fit this model well, and also have the benefit of being notoriously
 difficult to debug. I decided to use a _paravirtualized_ device, which is a
 device used in virtual machines to replace real physical hardware for
-performance benefits. The specific device I chose is a virtqueue, which follows
-the Virtio specification. The benefit of using this device is that its
+performance benefits. Specifically, I model a virtqueue, the shared memory
+queue that every device following the Virtio specification
+#cite(label("oasisvirtuali/odevicevirtiotc2022virtual")) uses to exchange data with its
+driver. The benefit of a virtqueue is that its
 communication patterns, and thus its state transitions, are well defined by the
 spec. @fig:virtqueue shows a simplified example of a virtqueue, consisting of
 (a) a descriptor table containing buffers the device/driver read and write, (b)
-the available ring, which the driver posts chains to for the device to analyze
+the available ring, which the driver posts chains to for the device to process
 at a future point in time, (c) the used ring, which the device posts chains to
-for the driver to process at a later point in time, and (d), the notification
+for the driver to process at a later point in time, and (d) the notification
 mechanisms the driver and device use to notify each other of events.
 
 // AI Prompt:
@@ -360,7 +362,7 @@ This is what makes a small model useful. A model with exactly two parties, a
 driver and a device, and a few requests explores a tiny fraction of the real
 state space, but still contains the patterns most real bugs follow. Since every
 virtio device (network, block, console, vsock and so on) uses the same virtqueue
-transport, the model applies to all of them. The bugs it cannot express fall
+mechanism, the model applies to all of them. The bugs it cannot express fall
 into the remaining few percent, such as the `vhost` version of bug 4
 (@sec:bugs), which needs a third task.
 
@@ -433,9 +435,9 @@ that a single run of each scheduler exposes each bug, by enumerating every
 reachable state of the model. Finally, I validate those exact values against
 seeded runs of the harness.
 
-== Building The Simulation
+== Building the Simulation
 
-=== Sans IO State Machine <sec:sans-io>
+=== Sans-IO State Machine <sec:sans-io>
 
 CHESS gets control of the schedule by intercepting calls to synchronization
 primitives in an existing program. I instead write the driver and the device as
@@ -488,7 +490,7 @@ The main cost is that each side has to be written by hand as a state machine
 with explicit program counters, 11 for the driver and a comparable number for
 the device. Each one performs its local computation and then requests exactly
 one effect, mirroring CHESS's choice to run local work atomically between
-scheduling points. execute local work atomically between scheduling points.
+scheduling points.
 
 === Schedulers <sec:schedulers>
 
@@ -579,8 +581,8 @@ number in @sec:results can be reproduced.
 
 == Finding the Bugs to Plant <sec:bugs>
 
-To ensure my simulation had strong external validity, I chose to plant bugs that
-real virtqueue implementations have themselves run into. The bugs themselves are
+To keep the model grounded in real failures, I chose to plant bugs that real
+virtqueue implementations have themselves run into. The bugs themselves are
 taken from three `rust-vmm` based projects that implement the split virtqueue:
 #link("https://github.com/rust-vmm")[`rust-vmm`] (the #gh(
   "rust-vmm/vm-virtio",
@@ -595,7 +597,7 @@ files for commits that added or changed a fence. A fix was kept if the bug it
 repairs can be expressed with one driver, one device, and one queue, and if the
 model can observe its failure, either as a deadlock (a lost notification leaves
 both sides waiting) or as a fault raised by one side's checks (a stale
-descriptor or an out of range head). @tab:bugs summarizes the 5 bugs I found and
+descriptor or an out of range head). @tab:bugs summarizes the five bugs I found and
 their estimated depth. Bugs 1 to 4 are planted in the model and used in every
 experiment. I describe only bug 4 here: it is the simplest planted bug, with
 depth 1 and closed forms for every scheduler, so it serves as the running
@@ -694,7 +696,8 @@ device and then waits for an interrupt, while the buggy device clears any
 pending notification and then waits for a kick, serving the request once it is
 woken. The driver's earlier steps (writing the descriptor, the ring and
 `avail.idx`, and reading `avail_event`) never touch the flag, so they only delay
-the kick and cannot change the outcome. If the kick lands before the clear, it
+the kick and cannot change which ordering exposes the bug, although they lower
+its probability under the policies (@sec:harness-check). If the kick lands before the clear, it
 is discarded, and both sides wait forever.
 
 === Markovian Policies
@@ -1032,7 +1035,7 @@ at a queue size of 4 with 3 requests. In the rest, uniform wins by up to 8
 times. The difference lies in how each scheduler scales with run length. PCT at
 depth $d$ has $d - 1$ preemptions to spend per run, however long the run is,
 while a random scheduler can switch at every step, and so gets roughly a fresh
-chance at each request. Under uniform, bug 1 goes from 0.031 at 3 requests to
+chance at each request. At a queue size of 2 under uniform, bug 1 goes from 0.031 at 3 requests to
 0.101 at 6 and 0.170 at 9, while PCT at depth 2 only goes from 0.017 to 0.021
 and 0.023. For bug 3 at a queue size of 2, PCT at depth 2 becomes less effective
 as runs get longer, since its single change point has to land on one specific
@@ -1374,7 +1377,7 @@ Across all 132, this is the largest $|z|$, and 3 of 132 (2.3%) fall outside
 $plus.minus 1.96$, against the 5% expected by chance. The expected largest
 absolute value of 132 independent standard normal draws is about 2.8, so the
 errors are consistent with correct sampling. The exact solver and the harness
-therefore agree, and I use the exact values for every result that follows.
+therefore agree.
 
 #figure(
   text(size: 0.9em, table(
