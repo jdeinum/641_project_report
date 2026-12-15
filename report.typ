@@ -751,7 +751,7 @@ not planted (@sec:limitations). The bugs themselves are analyzed below.
     [Firecracker #commit(
         "firecracker-microvm/firecracker",
         "0899ee51538e2b486e8cb24f3c71ed5dc92518c8",
-      ), \ rust-vmm `vhost` #commit(
+      ) (2026), \ rust-vmm `vhost` #commit(
         "rust-vmm/vhost",
         "8c00b8829f03efd952070961d0174672b9a000c2",
         short: 7,
@@ -814,7 +814,7 @@ the device as soon as it sets `DRIVER_OK`, before the VMM has finished
 activating the device. Firecracker drained such a kick as spurious, so the
 buffers were never processed, and rust-vmm's `vhost-user-backend` lost kicks in
 the same way through a race between registering the kick file descriptor and
-enabling the queue. The two projects fixed it independently, five months apart.
+enabling the queue. The two projects fixed it independently, about four months apart.
 I plant it with one new effect that clears a pending notification without
 blocking: the buggy device starts by clearing and then waiting, while the fixed
 device clears and then polls `avail.idx`. Like bug 2, it is a race under
