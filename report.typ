@@ -337,8 +337,7 @@ of the model and keeps its exact analysis tractable.
 
 Finally, I limit myself to a small set of scheduling algorithms to analyze:
 
-1. Random walks, both uniform and skewed towards one side (see
-  @sec:schedulers)
+1. Random walks, both uniform and skewed towards one side (see @sec:schedulers)
 2. Probabilistic Concurrency Testing (see @sec:pct)
 
 = Research Questions
@@ -467,8 +466,8 @@ interleavings. @gao2023probabilistic generalize PCT to weak memory models, where
 an execution can include behaviours that no interleaving produces. I instead
 keep sequential consistency and plant the two weak memory bugs (bugs 1 and 3,
 @sec:bugs) as explicit reorderings in the model. The bound is also only a lower
-bound, and how far the true probability is above it for the planted bugs is
-one of the questions I answer.
+bound, and how far the true probability is above it for the planted bugs is one
+of the questions I answer.
 
 
 = Methodology
@@ -814,8 +813,8 @@ the device as soon as it sets `DRIVER_OK`, before the VMM has finished
 activating the device. Firecracker drained such a kick as spurious, so the
 buffers were never processed, and rust-vmm's `vhost-user-backend` lost kicks in
 the same way through a race between registering the kick file descriptor and
-enabling the queue. The two projects fixed it independently, about four months apart.
-I plant it with one new effect that clears a pending notification without
+enabling the queue. The two projects fixed it independently, about four months
+apart. I plant it with one new effect that clears a pending notification without
 blocking: the buggy device starts by clearing and then waiting, while the fixed
 device clears and then polls `avail.idx`. Like bug 2, it is a race under
 sequential consistency.
