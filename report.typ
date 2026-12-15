@@ -19,7 +19,7 @@
 
 = Problem Context
 
-Concurrent programs have been notoriously difficult to debug due to the
+Concurrent programs are notoriously difficult to debug due to the
 nondeterministic nature of concurrency bugs, which are bugs that depend on
 either ordering conditions or atomicity conditions. Consider the following
 simplified example that consists of two threads accessing a counter $C$ in
@@ -49,15 +49,16 @@ counter, and one that resets it (although with a bug):
   caption: [A simple concurrency bug. Initially $C = 1$.],
 ) <alg:conc-bug>
 
-To hit the bug, thread 1 must be scheduled 10 times in a row, and assuming both
-threads are able to make progress the entire time, and the scheduler schedules
-each thread with probability $p = 1/2$, this probability is $approx
-1/2^10$, making it extremely unlikely to hit consistently. The ordering in which
-threads are chosen to run are decided by a _scheduling_ policy. At each instant,
-the scheduler should pick an enabled thread to run (having none means either the
-program has completed or deadlock). @fig:sched-tree shows the example of the
-simplified view of the scheduler at two adjacent scheduling steps $s$ and
-$s + 1$:
+To hit the bug, thread 2 must double the counter 10 times in a row, with no
+reset from thread 1 in between, before thread 1 next runs its check. Assume both
+threads can make progress the entire time and the scheduler picks each one with
+probability $p = 1/2$. After each reset, the next 10 steps all go to thread 2
+with probability $1/2^10$, so the bug is extremely unlikely to show up
+consistently. The order in which threads run is decided by a _scheduling_
+policy. At each step, the scheduler picks an enabled thread to run. If no thread
+is enabled, the program has either completed or deadlocked. @fig:sched-tree
+shows a simplified view of the scheduler at two adjacent scheduling steps $s$
+and $s + 1$:
 
 // AI Prompt:
 // Please provide me with a figure of two small trees stacked vertically (not
@@ -171,12 +172,12 @@ scheduling points $k$. To address this challenge, I do several things:
 
 First, I choose a protocol that can be well represented by 2 threads
 communicating over shared memory. Devices communicating with their respective
-Drivers fit this model well, and also have the benefit of being notoriously
+drivers fit this model well, and also have the benefit of being notoriously
 difficult to debug. I decided to use a _paravirtualized_ device, which is a
 device used in virtual machines to replace real physical hardware for
 performance benefits. The specific device I chose is a virtqueue, which follows
-the Virtio specification. The benefit of using this device is that it's
-communication patterns, and thus state transitions are well defined under the
+the Virtio specification. The benefit of using this device is that its
+communication patterns, and thus its state transitions, are well defined by the
 spec. @fig:virtqueue shows a simplified example of a virtqueue, consisting of
 (a) a descriptor table containing buffers the device/driver read and write, (b)
 the available ring, which the driver posts chains to for the device to analyze
@@ -326,26 +327,25 @@ mechanisms the driver and device use to notify each other of events.
   )
 } <fig:virtqueue>
 
-Second, Devices can communicate with their respective drivers for an arbitrary
-amount of time. If we adopted this characteristic, the tree would be extremely
-deep as it would only revisited earlier states once the available and used
-indexes have wrapped around their boundary at 2^16. To address this, I limit the
-number of _lifecycles_ for the model, which specifies the number of chains
-posted by the driver, handled by the device, and then reclaimed by the driver.
-By doing so, we cap the depth of our model and make analytical models to be
-tractable by hand.
+Second, devices can communicate with their respective drivers for an arbitrary
+amount of time. If I kept this characteristic, the tree would be extremely deep,
+as it would only revisit earlier states once the available and used indexes had
+wrapped around their boundary at $2^16$. To address this, I limit the number of
+_lifecycles_ in the model, which is the number of chains posted by the driver,
+handled by the device, and then reclaimed by the driver. Doing so caps the depth
+of the model and keeps its exact analysis tractable.
 
-Finally, we limit ourselves to only several scheduling algorithms to analyze.
-The algorithms I chose are:
+Finally, I limit myself to a small set of scheduling algorithms to analyze:
 
-1. Random Walk
-3. Probabilistic Concurrency Testing (See @sec:pct)
+1. Random walks, both uniform and skewed towards one side (see
+  @sec:schedulers)
+2. Probabilistic Concurrency Testing (see @sec:pct)
 
 = Goal / Problem Section
 
 The goal of my project is as follows:
 
-Given a set of hand planted real world bugs in our simplified model, determine
+Given a set of hand planted real world bugs in a simplified model, determine
 which of the scheduling algorithms are the best at finding these bugs.
 Additionally, if any of the algorithms provide a lower bound, determine how
 loose the lower bound is.
@@ -642,7 +642,7 @@ longest run in the model's state graph, which the analysis computes anyway, so
 the bound $1 \/ (n k^(d - 1))$ I compare against uses the true worst case run
 length of each configuration.
 
-=== Controlling Non-determinism <sec:determinism>
+=== Controlling Nondeterminism <sec:determinism>
 
 Following CHESS, I separate the two sources of nondeterminism in a run, inputs
 and interleavings, and fix the first so that the scheduler controls the second
@@ -1208,10 +1208,10 @@ behaviour, with every state graph at or below 61,720 states.
 
 == Which Scheduler Finds the Bugs Best?
 
-Skewed schedules outperform uniform in every configuration. Overall, 24
+Skewed schedules outperform uniform in every configuration. Over all 24
 combinations of bug, queue size (2 or 4) and request count (3, 6 or 9), the best
 biased($p$) finds the bug between 2.3 and 24.8 times as often as uniform, and it
-is also better than the best sticky($s$) in everyone of them. @fig:policy-sweep
+is also better than the best sticky($s$) in every one of them. @fig:policy-sweep
 shows the whole sweep for the configuration in @tab:results. Bug 4 illustrates
 why. It needs the driver's first five steps to run before the device's first,
 which biased($p$) achieves with probability $p^5$, so $p = 0.95$ gives 0.774
