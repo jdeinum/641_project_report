@@ -21,7 +21,8 @@
 
 Concurrent programs are notoriously difficult to debug due to the
 nondeterministic nature of concurrency bugs, which are bugs that depend on
-either ordering conditions or atomicity conditions. Consider the following
+either ordering conditions (one event happening before another) or atomicity
+conditions (a sequence of steps being interrupted). Consider the following
 simplified example that consists of two threads accessing a counter $C$ in
 shared memory under a sequentially consistent memory model, one that doubles the
 counter, and one that resets it (although with a bug):
@@ -57,8 +58,7 @@ with probability $1/2^10$, so the bug is extremely unlikely to show up
 consistently. The order in which threads run is decided by a _scheduling_
 policy. At each step, the scheduler picks an enabled thread to run. If no thread
 is enabled, the program has either completed or deadlocked. @fig:sched-tree
-shows a simplified view of the scheduler at two adjacent scheduling steps $s$
-and $s + 1$:
+shows a simplified view of the scheduler at one scheduling step $s$:
 
 // AI Prompt:
 // Please provide me with a figure of two small trees stacked vertically (not
@@ -145,30 +145,18 @@ and $s + 1$:
 )
 
 #figure(
+  placement: auto,
   kind: image,
-  grid(
-    columns: 1,
-    row-gutter: 0.4em,
-    sched-panel((1, 1), (((3, 0), (1, 1)),)),
-    [(a) Decision at step $s$],
-    v(0.2em),
-    sched-panel(
-      (0, 2),
-      (((3, 0), (1, 1)), ((1, 1), (0, 2))),
-      probs: ($1$, $0$),
-      disabled: ((0, 2),),
-    ),
-    [(b) Decision at step $s + 1$, where $T_2$ is not enabled],
-  ),
-  caption: [Scheduling decisions at steps $s$ and $s + 1$. The shaded node is
-    the current decision, and bold edges the decisions already taken.],
+  sched-panel((1, 1), (((3, 0), (1, 1)),)),
+  caption: [The scheduling decision at step $s$. The shaded node is the current
+    decision, and the bold edge the decision already taken.],
 ) <fig:sched-tree>
 
 
 A natural question that arises is how effective different scheduling algorithms
-are at surfacing bugs. Answering this question with arbitrary programs is
-challenging, as the state space explodes with the number of threads $n$ and
-scheduling points $k$. To address this challenge, I do several things:
+are at surfacing concurrency bugs. Answering this question with arbitrary
+programs is challenging, as the state space explodes with the number of threads
+$n$ and scheduling points $k$. To address this challenge, I do several things:
 
 First, I choose a protocol that can be well represented by 2 threads
 communicating over shared memory. Devices communicating with their respective
@@ -224,6 +212,7 @@ mechanisms the driver and device use to notify each other of events.
   let title(y, body) = overlay(y, text(size: 0.95em, body))
 
   figure(
+    placement: auto,
     kind: image,
     text(size: 0.8em, diagram(
       spacing: 0pt,
@@ -355,83 +344,47 @@ questions:
 == Learning from Mistakes <sec:learning>
 
 #cite(<lu2008learning>, form: "author") studied 105 randomly selected
-concurrency bugs from four large open source projects (MySQL, Apache, Mozilla
-and OpenOffice), of which 74 were non-deadlock bugs and 31 were deadlocks. They
-found that 97% (72 of 74) of the non-deadlock bugs fall into one of two
-patterns. In an _atomicity violation_, a sequence of accesses that one thread
-assumes runs uninterrupted is interleaved with a conflicting access from another
-thread. In an _order violation_, one access is assumed to happen before another
-but nothing enforces that order. The remaining bugs are deadlocks, where threads
-wait on each other circularly to release resources. Order violations made up a
-third (32%) of the non-deadlock bugs.
+concurrency bugs from MySQL, Apache, Mozilla and OpenOffice, 74 non-deadlock
+bugs and 31 deadlocks. Almost all (72 of 74) of the non-deadlock bugs were
+either _atomicity violations_, where a sequence of accesses that one thread
+assumes is uninterrupted is interleaved with a conflicting access from another
+thread, or _order violations_, where one access is assumed to happen before
+another but nothing enforces that order.
 
-The results I rely on concern how bugs _manifest_, that is, how much of an
-execution needs to be controlled to trigger the bug:
+More important here is how little of an execution is needed to trigger these
+bugs. 96% of them involve no more than two threads, and 92% are guaranteed to
+manifest once a partial order among at most four memory accesses (or resource
+acquisitions and releases, for deadlocks) is enforced.
 
-- 96% (101 of 105) of the bugs involve no more than two threads.
-- 66% (49 of 74) of the non-deadlock bugs involve concurrent accesses to a
-  single variable.
-- 97% (30 of 31) of the deadlocks involve two threads waiting on at most two
-  resources.
-- 92% of the bugs are guaranteed to manifest once a certain partial order among
-  at most four memory accesses (or resource acquisitions and releases, for
-  deadlocks) is enforced. This is 90% (67 of 74) of the non-deadlock bugs and
-  97% (30 of 31) of the deadlocks.
-
-These results are what make my approach feasible beyond the one device I study.
-If most real bugs need only two threads and a handful of ordered accesses, then
-a model with exactly two parties, a driver and a device, and a small bounded
-number of requests still contains the patterns most real bugs follow, even
-though it explores a tiny fraction of the real system's state space. Every
+This is what makes a small model useful. A model with exactly two parties, a
+driver and a device, and a few requests explores a tiny fraction of the real
+state space, but still contains the patterns most real bugs follow. Since every
 virtio device (network, block, console, vsock and so on) uses the same virtqueue
-transport between one driver and one device, so the same model applies to them.
-The bugs it cannot express fall into the remaining few percent, such as the
-`vhost` version of bug 4 (@sec:bugs), which needs a third task.
+transport, the model applies to all of them. The bugs it cannot express fall
+into the remaining few percent, such as the `vhost` version of bug 4
+(@sec:bugs), which needs a third task.
 
 == CHESS <sec:chess>
 
-CHESS @musuvathi2008finding is a tool for finding and reproducing concurrency
-bugs in existing programs. Its harness, which I used as the reference for mine,
-takes control of every scheduling decision in a test. It distinguishes two
-sources of nondeterminism: _input_ nondeterminism, such as the initial state of
-memory and the results of system calls, and _interleaving_ nondeterminism, the
-order in which threads run. CHESS leaves inputs to the test: each test must
-start from the same initial state and terminate, so it can be run again and
-again, each time under a different schedule. Interleavings are controlled by the
-scheduler.
+CHESS @musuvathi2008finding, the reference for my harness, finds and reproduces
+concurrency bugs by taking control of every scheduling decision in a test. It
+separates _input_ nondeterminism, such as the initial state of memory and the
+results of system calls, from _interleaving_ nondeterminism, the order in which
+threads run. Each test must start from the same state and terminate, so it can
+be rerun under a different schedule each time, while the scheduler controls
+every interleaving.
 
 The scheduler gets control by redirecting every call to a synchronization
-primitive (locks, events, atomic operations and so on) to a wrapper. Before each
-such call, the wrapper hands control to the scheduler, so every synchronization
-operation is a _scheduling point_ where CHESS picks which thread runs next. The
-wrappers have three jobs:
+primitive (locks, events, atomic operations and so on) to a wrapper, so every
+such call is a _scheduling point_ where CHESS picks which thread runs next. The
+wrappers also track which threads are _enabled_: a thread whose call would block
+is set aside until another thread releases the resource.
 
-+ Determine whether the call can block. A wrapper first tries the non-blocking
-  version of the call, and if the resource is unavailable, it removes the thread
-  from the set of _enabled_ threads and adds it to the threads waiting on that
-  resource. An operation that releases the resource makes those threads enabled
-  again.
-+ Label the call with the thread, the resource and the operation, which CHESS
-  uses to build the happens-before graph of the execution.
-+ Tell the scheduler when threads are created and terminate.
-
-My harness follows the same design for a virtqueue. The driver and the device
-are the two threads, and every access to shared guest memory, every notification
-and every wait is a scheduling point. The scheduler picks one enabled thread,
-performs that one access, and repeats, so memory is sequentially consistent and
-every access happens in the order the scheduler chose. Waiting for a
-notification works like a blocking call in CHESS: a thread that waits is not
-enabled until the other side notifies it, and a notification only makes the
-waiting thread enabled, never forces a switch. A run ends when both threads
-halt, when a check fails, or when no thread is enabled, which is how a lost
-notification shows up as a deadlock. Each run starts from zeroed memory with a
-fixed number of requests, so it always terminates and starts from the same
-state, and its scheduling decisions are recorded so a failing run can be
-replayed.
-
-I depart from CHESS in how the scheduler gets control. Instead of intercepting
-calls, the driver and device are written as _sans-IO_ state machines, which are
-covered in @sec:sans-io.
+My harness keeps this design for a virtqueue, with the driver and the device as
+the two threads. Waiting for a notification works like a blocking call, so a
+lost notification shows up as a deadlock, with no thread enabled. I depart from
+CHESS only in how the scheduler gets control. Instead of intercepting calls, the
+driver and device are written as _sans-IO_ state machines (@sec:sans-io).
 
 == PCT <sec:pct>
 
@@ -508,59 +461,34 @@ when each effect happens. @fig:task shows the interface each side implements.
 
 To take a step, the harness asks the chosen task for its effect, performs it
 against shared memory, and hands the result back through `complete`, which moves
-the task to its next program counter. The effects are listed in @tab:effects.
-Apart from `Halt`, each one is a single access to shared state, so each step is
+the task to its next program counter. A task can read or write 2, 4 or 8 bytes
+of guest memory, read or write a whole descriptor, notify the other side, clear
+a pending notification without blocking, wait until it is notified, or halt.
+Only waiting can leave a task disabled, until a notification is pending. Apart
+from halting, each effect is a single access to shared state, so each step is
 exactly one scheduling point. This gives a precise definition of a step, on
 which both $p_b$ and PCT's $k$ depend.
 
-#figure(
-  text(size: 0.9em, table(
-    columns: (auto, 1fr, auto),
-    align: (left, left, left),
-    stroke: none,
-    inset: (x: 5pt, y: 4pt),
-    table.hline(),
-    table.header[*Effect*][*Meaning*][*Enabled when*],
-    table.hline(stroke: 0.5pt),
-    [`Read`], [read 2, 4 or 8 bytes of guest memory], [always],
-    [`Write`], [write 2, 4 or 8 bytes of guest memory], [always],
-    [`ReadDescriptor`], [read a whole descriptor in one access], [always],
-    [`WriteDescriptor`], [write a whole descriptor in one access], [always],
-    [`Notify`], [kick the device, or interrupt the driver], [always],
-    [`Clear`], [discard a pending notification without blocking], [always],
-    [`Wait`],
-    [block until the other side notifies],
-    [a notification is pending],
-    [`Halt`], [the task has finished], [never],
-    table.hline(),
-  )),
-  caption: [The effects a task can ask for. Each is one scheduling point.],
-) <tab:effects>
-
-I chose this design over intercepting calls for three reasons. First, the
-scheduler controls execution without any instrumentation. Because the tasks
-never run on their own, there are no threads to pause and no calls to intercept.
-The harness runs exactly one effect per step, in the order the scheduler picks,
-so memory is sequentially consistent by construction.
+I chose this design over intercepting calls for two reasons. First, the
+scheduler controls execution without any instrumentation. The tasks never run on
+their own, so the harness runs exactly one effect per step, in the order the
+scheduler picks, and memory is sequentially consistent by construction. The
+exact analysis and the seeded runs also share this one step function, so any
+disagreement between them points to a bug in the analysis or the sampling rather
+than a difference between two models.
 
 Second, the entire global state is an ordinary value. The driver, the device,
 the shared memory, the two pending flags and a fault flag together make up the
 state of the system, and all of it can be cloned, compared and hashed. Two equal
 states have identical futures, so the harness can enumerate every reachable
 state, merge the ones it has already seen, and solve for $p_b$ exactly
-(@sec:analytical). This is much harder when the state lives in real threads.
+(@sec:analytical).
 
-Third, the exact analysis and the seeded runs share the same step function, so
-any disagreement between them indicates a bug in the analysis or the sampling
-rather than a difference between two models.
-
-The main cost of this design is that each side has to be written by hand as a
-state machine with explicit program counters. The driver has 11 program counters
-(write a descriptor, write the available ring, publish `avail.idx`, read
-`avail_event`, kick, and so on), and the device has a comparable number, plus a
-few added by the planted bugs. Each program counter performs its local
-computation and then requests exactly one effect, mirroring CHESS's decision to
-execute local work atomically between scheduling points.
+The main cost is that each side has to be written by hand as a state machine
+with explicit program counters, 11 for the driver and a comparable number for
+the device. Each one performs its local computation and then requests exactly
+one effect, mirroring CHESS's choice to run local work atomically between
+scheduling points. execute local work atomically between scheduling points.
 
 === Schedulers <sec:schedulers>
 
@@ -623,65 +551,30 @@ global states, and I handle it separately in @sec:analytical. I implemented it
 exactly as `RandS` in Figure 7 of #cite(
   <burckhardt2010randomized>,
   form: "author",
-), since that is the version for which the bound is proven. That version differs
-from simpler descriptions of PCT in three ways:
-
-- The change points $k_1, dots, k_(d-1)$ are drawn independently and uniformly
-  from $[1, k]$, so two of them can be equal.
-- Change point $k_i$ sets the thread's priority to $d - i$, based on its label
-  $i$ rather than its position in time. A later change point can therefore leave
-  a thread with a higher priority than an earlier one did.
-- The thread demoted at $k_i$ is the one that just took step $k_i$, even if it
-  is now blocked.
-
-Every initial priority ($d, dots, d + n - 1$) is above every priority a demotion
-can assign ($1, dots, d - 1$). PCT also needs $k$, the length of a run. If $k$
-is set too large, most change points land after the run has ended, and PCT
-effectively becomes a fixed priority scheduler. I set $k$ to the length of the
-longest run in the model's state graph, which the analysis computes anyway, so
-the bound $1 \/ (n k^(d - 1))$ I compare against uses the true worst case run
-length of each configuration.
+), since that is the version for which the bound is proven. In it, the change
+points are drawn independently, so two can coincide, and change point $k_i$
+demotes the thread that took step $k_i$ to priority $d - i$, even if that thread
+is now blocked. Every initial priority ($d, dots, d + n - 1$) is above every
+priority a demotion can assign ($1, dots, d - 1$). PCT also needs $k$, the
+length of a run. If $k$ is set too large, most change points land after the run
+has ended, and PCT effectively becomes a fixed priority scheduler. I set $k$ to
+the length of the longest run in the model's state graph, which the analysis
+computes anyway, so the bound $1 \/ (n k^(d - 1))$ I compare against uses the
+true worst case run length of each configuration.
 
 === Controlling Nondeterminism <sec:determinism>
 
-Following CHESS, I separate the two sources of nondeterminism in a run, inputs
-and interleavings, and fix the first so that the scheduler controls the second
-completely.
-
-The inputs are fixed. Every run starts from the same initial state: zeroed guest
-memory, the virtqueue laid out at address 0, and a fixed queue size $q$ and
-request count $r$. The driver posts exactly $r$ requests and both sides halt
-once they have all been reclaimed, so every run terminates, either at that point
-or earlier in a deadlock or a fault. Nothing in the model reads a clock or makes
-a system call.
-
-Interleavings are left entirely to the scheduler. Because the tasks are sans-IO
-state machines, the harness runs on a single operating system thread, and the
-scheduler's choice is the only decision made during a run. In particular, a
-notification never forces a switch: it only makes the waiting task enabled, and
-the scheduler decides when it runs.
-
-Every random choice a scheduler makes comes from one `ChaCha8Rng`, seeded with a
-single 64 bit integer at the start of the run. The policies draw one uniform
-number per step and pick a task from the distribution in @sec:schedulers, while
-PCT draws its priority order and all of its change points from the generator
-before the first step, and then uses no more randomness. I chose ChaCha8 over
-faster generators such as `SmallRng` because its output is fully specified and
-does not change across platforms or versions of the `rand` crate, so a seed
-reproduces the same run on any machine. Validation runs use consecutive seeds:
-run $i$ of an experiment uses seed $s_0 + i$.
-
-Each run also records its trace, the task chosen at every step. Running the same
-strategy with the same seed reproduces the trace exactly, so any failing run,
-such as one of the deadlocks counted during validation, can be replayed step by
-step and inspected.
-
-The exact analysis uses no randomness at all, and enumerates states in a fixed
-breadth first order, so it gives the same result on every run. Each experiment
-also writes a manifest alongside its results, recording its parameters and the
-commit it was built from (marked if the tree had uncommitted changes). Together
-with the dependency versions pinned in `Cargo.lock`, this means every number in
-@sec:results can be reproduced.
+Following CHESS, I fix the inputs so that the scheduler controls every
+interleaving. Every run starts from zeroed guest memory with a fixed queue size
+$q$ and request count $r$, and ends once all $r$ requests are reclaimed, or
+earlier in a deadlock or a fault. Nothing in the model reads a clock or makes a
+system call, and a notification never forces a switch, so the scheduler's choice
+is the only decision made during a run. Every random choice comes from one
+`ChaCha8Rng` seeded with a single 64 bit integer, whose output does not change
+across platforms or crate versions, and each run records its trace, so any
+failing run can be replayed step by step. The exact analysis uses no randomness,
+and each experiment writes a manifest of its parameters and commit, so every
+number in @sec:results can be reproduced.
 
 
 == Finding the Bugs to Plant <sec:bugs>
@@ -704,8 +597,10 @@ model can observe its failure, either as a deadlock (a lost notification leaves
 both sides waiting) or as a fault raised by one side's checks (a stale
 descriptor or an out of range head). @tab:bugs summarizes the 5 bugs I found and
 their estimated depth. Bugs 1 to 4 are planted in the model and used in every
-experiment. Bug 5 is a livelock, which the model cannot yet observe, so it is
-not planted (@sec:limitations). The bugs themselves are analyzed below.
+experiment. I describe only bug 4 here: it is the simplest planted bug, with
+depth 1 and closed forms for every scheduler, so it serves as the running
+example in @sec:analytical. Bugs 1, 2, 3 and 5 are described in the appendix
+(@sec:bug-details).
 
 #figure(
   text(size: 0.9em, table(
@@ -714,7 +609,7 @@ not planted (@sec:limitations). The bugs themselves are analyzed below.
     stroke: none,
     inset: (x: 5pt, y: 4pt),
     table.hline(),
-    table.header[*\#*][*Bug*][*Fix*][*Observed as*][*Est. $d$*],
+    table.header[*Bug*][*Description*][*Fix*][*Observed as*][*Est. $d$*],
     table.hline(stroke: 0.5pt),
     [1],
     [Store to load reordering when arming `avail_event`],
@@ -774,39 +669,8 @@ not planted (@sec:limitations). The bugs themselves are analyzed below.
   caption: [The bugs I found. Bugs 1 to 4 are planted in the model, and bug 5
     (in grey) is not yet. The depth $d$ is estimated by hand from each fix, and
     for the planted bugs is compared against the smallest PCT depth with a
-    non-zero exact $p_b$.],
+    non-zero exact $p_b$. Bugs other than 4 are described in @sec:bug-details.],
 ) <tab:bugs>
-
-*Bug 1: missing full barrier when arming notifications.* Before waiting, the
-device writes `avail_event` to ask for a kick on the next publish, then re-reads
-`avail.idx` in case the driver published in between. The driver does the mirror
-image: it writes `avail.idx`, then reads `avail_event` to decide whether to
-kick. Each side writes one location and then reads the other, so a full barrier
-is needed between the write and the read. Cloud Hypervisor used a release fence,
-which does not order a store before a later load, and the fix replaced it with a
-sequentially consistent one. If the device's re-read moves ahead of its write,
-the driver can publish after the re-read but read the old `avail_event`, so
-neither side acts and both end up waiting. I plant it as that reordering: the
-device re-reads `avail.idx` before writing `avail_event`.
-
-*Bug 2: arming from the wrong index.* Before the fix, rust-vmm armed
-`avail_event` with a fresh read of `avail.idx` instead of `next_avail`, the
-index up to which the device had actually processed the ring, and did not
-re-read the ring afterwards. If the driver publishes between the device's check
-of the ring and the read used to arm, the device arms past an entry it has not
-processed and goes to sleep, while the driver's kick check sees an `avail_event`
-that does not ask for a kick. The fix arms at `next_avail` and adds the re-read.
-Unlike bugs 1 and 3, this is a race under sequential consistency, so planting it
-needs no assumption about the memory model.
-
-*Bug 3: missing acquire between the index and the ring.* Firecracker read
-`avail.idx` and then the ring entry and descriptor it points to, with nothing
-ordering the second read after the first. On a weakly ordered architecture such
-as ARM the ring entry can be read first and be stale. I plant it as that
-reordering: the device reads the ring slot before `avail.idx`, and uses it if
-the index shows a new entry. The driver tags every descriptor with its request
-number, so the device detects the stale read as an out of range head or a
-descriptor carrying the wrong tag.
 
 *Bug 4: notification lost during activation.* A guest may post buffers and kick
 the device as soon as it sets `DRIVER_OK`, before the VMM has finished
@@ -816,20 +680,8 @@ the same way through a race between registering the kick file descriptor and
 enabling the queue. The two projects fixed it independently, about four months
 apart. I plant it with one new effect that clears a pending notification without
 blocking: the buggy device starts by clearing and then waiting, while the fixed
-device clears and then polls `avail.idx`. Like bug 2, it is a race under
-sequential consistency.
-
-*Bug 5: livelock in the drain loop.* The `vhost-device-sound` event queue
-handler never consumed descriptors, so after re-enabling notifications the
-re-read always found pending entries and the loop never exited. This bug needs
-no particular interleaving, so once planted it would serve as a control whose
-$p_b$ is close to one. However, it is also the only one of the five that adds a
-cycle to the state graph. A livelocked run cycles indefinitely without reaching
-a terminal state, so the analysis in @sec:analytical never counts it as exposing
-the bug, and the seeded runs would never end. I therefore leave it unplanted,
-and every result in this report covers bugs 1 to 4 only. @sec:future describes
-how the analysis could be extended to handle it.
-
+device clears and then polls `avail.idx`. It is a race under sequential
+consistency, so planting it needs no assumption about the memory model.
 
 == Building the Analytical Models <sec:analytical>
 
@@ -906,6 +758,7 @@ hand.
   let bug = red.darken(20%)
   let ok = green.darken(30%)
   figure(
+    placement: auto,
     kind: image,
     diagram(
       spacing: (1.6cm, 0.9cm),
@@ -953,11 +806,8 @@ in reverse topological order, using Kahn's algorithm run backwards from the bug
 states. Each $h(t)$ on the right hand side is then final by the time $h(s)$ is
 computed, so one pass over the edges gives the exact answer. The model's
 progress counters (requests posted, served and reclaimed) only ever grow, so
-every planted bug is solved this way. If a cycle remains, the harness falls back
-to writing the recurrence for every remaining state at once as the linear system
-$(I - Q) h = b$, where $Q$ holds the transitions between those states and $b$
-the probability of stepping straight into a bug state, and solves it with
-Gaussian elimination.
+every planted bug is solved this way, with a linear solve as a fallback should a
+cycle remain.
 
 The same kind of backwards pass over the graph also yields two other quantities:
 the longest run from $s_0$, which is the $k$ used for PCT (@sec:schedulers), and
@@ -1018,42 +868,6 @@ $2 dot 294^3 approx 51$ million.
 
 == Running the Simulation <sec:running>
 
-=== Checking the Harness
-
-Before running any experiments, I checked the harness's exact probabilities
-against closed forms derived by hand for bug 4, which is simple enough to solve
-on paper. The bug is exposed exactly when the driver's first five steps (write
-the descriptor, the ring entry and `avail.idx`, read `avail_event`, and kick)
-all happen before the device's first step, its clear. None of these steps block,
-so both tasks stay enabled throughout, and each of the five scheduling decisions
-must pick the driver. This gives
-
-$
-  p_b^"uniform" = (1/2)^5 = 1/32, quad
-  p_b^"biased" (p) = p^5, quad
-  p_b^"sticky" (s) = s^4 / 2, quad
-  p_b^"PCT" (d) = 1/2 ((k - 4) / k)^(d - 1),
-$
-
-whatever the queue size and request count. Uniform and biased pick the driver
-with probability $1 \/ 2$ and $p$ at each of the five decisions. Sticky picks
-uniformly on the first step, since no task has run yet, and must then keep the
-driver four times in a row. Under PCT, the driver must start with the higher
-priority, which happens with probability $1 \/ 2$, and none of the $d - 1$
-change points may land on steps 1 to 4, since that would demote the driver
-before its kick. A change point at step 5 demotes it only after the kick, which
-is harmless, and if the device starts with the higher priority it clears first
-and no change point can undo that.
-
-The harness's exact $p_b$ matched each of these closed forms to within
-$10^(-12)$, for four combinations of queue size and request count, five values
-each of $p$ and $s$ between 0.1 and 0.9, and PCT depths 1 to 4. The same values
-appear in the full results: bug 4's $p_b$ under uniform is $1 \/ 32$ in every
-configuration, biased(0.95) gives $0.95^5 approx 0.774$, sticky(0.8) gives
-$0.8^4 \/ 2 = 0.2048$, and PCT at depth 1 gives exactly $1 \/ 2$ (@tab:results).
-
-=== Experiments
-
 The campaign consists of three experiments, each run over every planted bug and
 written to its own CSV, with a manifest recording the commit and parameters
 (@sec:determinism):
@@ -1068,91 +882,14 @@ written to its own CSV, with a manifest recording the commit and parameters
 - *Validation:* seeded runs of every scheduler, compared against the exact
   $p_b$, described next.
 
-=== Validating the Exact Probabilities
-
-The validation experiment covers every combination of queue size 2 or 4, 3 or 6
-requests, the four bugs, and nine schedulers: uniform, biased(0.25),
-biased(0.75), sticky(0.25), sticky(0.8) and PCT at depths 1 to 4, for 144
-combinations in total. For each, it runs consecutive seeds until 1000 runs have
-exposed the bug, up to a cap of 200 million runs, and estimates
-$hat(p)_b = 1000 \/ N$, where $N$ is the number of runs taken. Each run is
-capped at $k$ steps, which never truncates a run, since $k$ is the longest
-possible run. When the exact $p_b$ is zero, it instead runs one million seeds,
-all of which must finish cleanly.
-
-Running until a fixed number of failures $f$, rather than for a fixed number of
-runs, gives every estimate roughly the same relative precision, whatever $p_b$
-is. The number of runs $N$ needed for $f$ failures follows a negative binomial
-distribution. It is the sum of $f$ independent Geometric($p_b$) variables, one
-for the runs up to each failure, so by linearity of expectation and the
-additivity of variance for independent variables
-@harcholbalter2013performance[47--56],
-
-$
-  E[N] = f / p_b, quad "Var"(N) = (f (1 - p_b)) / p_b^2 .
-$
-
-The relative standard deviation of $N$ is therefore $sqrt("Var"(N)) \/ E[N] =
-sqrt((1 - p_b) \/ f)$, and since $hat(p)_b = f \/ N$, the relative standard
-error of $hat(p)_b$ is approximately the same,
-
-$
-  sigma_"rel" = sqrt((1 - p_b) / f) <= 1 / sqrt(1000) approx 3.2%,
-$
-
-which is largest for the smallest $p_b$ and falls to about 2.2% at $p_b = 0.5$.
-
-This matters because the exact values span almost five orders of magnitude, from
-$1.6 dot 10^(-5)$ to $0.5$. A fixed number of runs would give a very precise
-estimate of the largest and almost no failures at all for the smallest.
-
-12 of the 144 combinations have an exact $p_b$ of zero, all of them PCT at depth
-1 on bugs 1 to 3, and none of their one million runs failed. For the other 132,
-@tab:validation summarizes how far each estimate is from the exact value. Every
-estimate is within 7.1% of the exact $p_b$, and the mean signed error is
-$-0.3%$, so the estimates show no bias.
-
-To judge whether errors of this size are expected, I scale each one by its
-standard deviation, $z = (hat(p)_b - p_b) \/ (p_b sigma_"rel")$. The largest
-error is bug 3 under sticky(0.8) at a queue size of 2 with 6 requests, where
-$p_b = 0.03100$ and the 1000th failure came at run $N = 30129$, against an
-expected $E[N] = 1000 \/ 0.03100 approx 32261$:
-
-$
-  hat(p)_b = 1000 / 30129 approx 0.03319, quad
-  (hat(p)_b - p_b) / p_b approx 7.08%, \
-  sigma_"rel" = sqrt((1 - 0.03100) / 1000) approx 3.11%, quad
-  z approx 7.08 / 3.11 approx 2.27 .
-$
-
-Across all 132, this is the largest $|z|$, and 3 of 132 (2.3%) fall outside
-$plus.minus 1.96$, against the 5% expected by chance. The expected largest
-absolute value of 132 independent standard normal draws is about 2.8, so the
-errors are consistent with correct sampling. The exact solver and the harness
-therefore agree, and I use the exact values for every result that follows.
-
-#figure(
-  text(size: 0.9em, table(
-    columns: 4,
-    align: (left, right, right, right),
-    stroke: none,
-    inset: (x: 6pt, y: 4pt),
-    table.hline(),
-    table.header[*Scheduler*][*Combinations*][*Mean $|$error$|$*][*Max
-    $|$error$|$*],
-    table.hline(stroke: 0.5pt),
-    [uniform], [16], [2.0%], [6.2%],
-    [biased], [32], [2.4%], [5.6%],
-    [sticky], [32], [3.6%], [7.1%],
-    [PCT], [52], [2.0%], [6.4%],
-    table.hline(stroke: 0.5pt),
-    [all], [132], [2.5%], [7.1%],
-    table.hline(),
-  )),
-  caption: [Relative error $|hat(p)_b - p_b| \/ p_b$ of the sampled estimate,
-    over the 132 combinations with a non-zero exact $p_b$, with each estimate
-    taken from seeded runs until 1000 failures.],
-) <tab:validation>
+Before the campaign, I checked the harness's exact probabilities against closed
+forms derived by hand for bug 4, and they matched to within $10^(-12)$
+(@sec:harness-check). The validation experiment then ran nine schedulers on
+every bug at queue sizes 2 and 4 with 3 and 6 requests, 144 combinations in
+total, each until 1000 runs had exposed the bug. Every estimate was within 7.1%
+of the exact $p_b$, with no sign of bias and no error larger than sampling
+explains (@sec:validation-details), so I use the exact values for every result
+that follows.
 
 = Results <sec:results>
 
@@ -1163,6 +900,7 @@ with 6 requests, a configuration large enough for every bug to show its typical
 behaviour, with every state graph at or below 61,720 states.
 
 #figure(
+  placement: auto,
   text(size: 0.85em, table(
     columns: 10,
     align: (
@@ -1181,7 +919,7 @@ behaviour, with every state graph at or below 61,720 states.
     inset: (x: 4pt, y: 4pt),
     table.hline(),
     table.header(
-      [*\#*],
+      [*Bug*],
       [*$d$*],
       [*States*],
       [*$k$*],
@@ -1358,6 +1096,7 @@ million for bug 4 at 14 requests ($k = 270$).
     }),
   )
   figure(
+    placement: auto,
     grid(
       columns: 2,
       column-gutter: 1.2em,
@@ -1399,18 +1138,10 @@ Every result in this report is exact, but only for the model. The choices that
 keep the model small enough to solve exactly also limit how far the results
 carry over to real virtqueues.
 
-The first limitation is sequentially consistent memory. The harness performs one
-access at a time, in the order the scheduler picks, so every execution is an
-interleaving. The two weak memory bugs (bugs 1 and 3) are planted as the one
-reordering each missing barrier allows, which I chose by hand from the fix. A
-real weakly ordered processor such as ARM allows other reorderings too, and a
-bug that needs one of those cannot appear in the model. PCT's depth and bound
-are also defined over interleavings, so the bound comparison inherits the same
-restriction. #cite(
-  <gao2023probabilistic>,
-  form: "author",
-) extend PCT to weak memory models, and their approach could lift this
-restriction.
+The first limitation is sequentially consistent memory (@sec:pct). Bugs 1 and 3
+are each planted as the one reordering its missing barrier allows, which I chose
+by hand from the fix. A real weakly ordered processor such as ARM allows other
+reorderings too, and a bug that needs one of those cannot appear in the model.
 
 The instances are also small. The campaign covers queue sizes of 2 and 4, and at
 most 14 requests. The largest state graphs already have about 5.8 million states
@@ -1419,18 +1150,11 @@ runs are out of reach of exact enumeration. The trends in @sec:results are
 smooth in the request count, which suggests they extend to larger instances, but
 I have not verified this.
 
-Runs are bounded. A real device loops forever, while each run here ends after a
-fixed number of requests. Bounding the runs is what makes $p_b$ and PCT's $k$
-well defined, but it also unrolls the device's endless loop into a finite,
-acyclic graph, so behaviour that depends on cycles in the real system is out of
-scope. This is why bug 5, a livelock, is listed in @tab:bugs but not yet
-planted: a run that livelocks never reaches a terminal state, and so never
-counts as exposing the bug.
-
-The ring indices also never wrap. They are 16 bit counters that start at 0, and
-with at most 14 requests they never come near wrapping around at $2^16$. Bugs
-that only show at the wrap, such as an index compared without wrapping
-arithmetic, cannot be found.
+Runs are also bounded. Ending each run after a fixed number of requests makes
+$p_b$ and PCT's $k$ well defined, but it unrolls the device's endless loop into
+an acyclic graph, so livelocks such as bug 5 are out of scope. With at most 14
+requests, the 16 bit ring indices never wrap either, so bugs that only show at
+the wrap cannot be found. @sec:future describes how both could be lifted.
 
 The bugs are planted in a model. Each one is my reading of a real fix, written
 into a model of the protocol, not the original code running in its VMM. The
@@ -1445,8 +1169,7 @@ The model covers only part of the specification: one split virtqueue, with its
 notifications and event index suppression, between exactly one driver and one
 device. It leaves out the packed virtqueue, multiple queues, feature negotiation
 and device reset, and any bug that needs a third party, such as the `vhost`
-version of bug 4, which races registering the kick file descriptor against
-enabling the queue and needs a third task to express (@sec:learning).
+version of bug 4 (@sec:learning).
 
 Finally, I compare only four schedulers, with biased and sticky swept over a
 single parameter. Other strategies, such as preemption bounded search or
@@ -1459,16 +1182,11 @@ estimate within the model.
 
 == Livelock
 
-Supporting bug 5 requires runs that can cycle. The state graph is then no longer
-acyclic, and a livelocked run cycles indefinitely without reaching a terminal
-state. I plan to find the graph's strongly connected components with Tarjan's
-algorithm, which runs in linear time. A _closed_ component, one that no edge
-leaves, traps every run that enters it, so if it completes no request it is a
-livelock, and it can be collapsed into a single terminal bug state. This removes
-those cycles, and the backwards pass of @sec:analytical then runs as before. Any
-cycles a run can still leave would need the linear solve, which the harness
-already falls back to. The seeded runs would validate the result as before, with
-a cap on run length to terminate livelocked runs.
+Supporting bug 5 requires runs that can cycle. A _closed_ strongly connected
+component of the state graph, found with Tarjan's algorithm, traps every run
+that enters it, so one that completes no request is a livelock and can be
+collapsed into a single terminal bug state. The backwards pass of
+@sec:analytical then runs as before.
 
 == Index Wrap
 
@@ -1484,12 +1202,6 @@ plain comparison instead of wrapping arithmetic, would then have an exact $p_b$
 like the other bugs.
 
 = Conclusion <sec:conclusion>
-
-I planted four real virtqueue bugs into a sans-IO model of a split virtqueue and
-computed, exactly, the probability that a single run of each scheduler exposes
-each bug. Seeded runs of the same harness agreed with every exact value to
-within sampling error, so the answers to both research questions rest on exact
-probabilities rather than estimates.
 
 *Which scheduling algorithm exposes each bug with the highest probability in a
 single run, and does the answer depend on the bug or the configuration?*
@@ -1514,14 +1226,10 @@ bug, and it was never more than 26 in any configuration I ran, and exactly 1 for
 bugs 3 and 4 at a queue size of 2. The looseness comes from the depth. Each
 change point beyond the bug's depth divides the bound by $k$ while barely
 changing $p_b$, so one extra depth already puts the bound 114 to 1,763 times too
-low, and at depth 4 the gap reaches 18.8 million. Since a tester does not know a
-bug's depth in advance, and must therefore pick $d$ high enough to be safe, in
-practice the bound says little about how many runs a bug needs.
+low, and at depth 4 the gap reaches 18.8 million. A tester must pick $d$ without
+knowing a bug's depth, so in practice the bound says little.
 
-These results hold for the model, within the limits in @sec:limitations. Two
-extensions in @sec:future, detecting livelocks and starting runs near the index
-wrap, would let the same exact analysis cover the two kinds of bugs it currently
-cannot express.
+#pagebreak()
 
 #bibliography(
   "references.bib",
@@ -1531,6 +1239,165 @@ cannot express.
 )
 
 #show: appendix
+
+= Bug Descriptions <sec:bug-details>
+
+*Bug 1: missing full barrier when arming notifications.* Before waiting, the
+device writes `avail_event` to ask for a kick on the next publish, then re-reads
+`avail.idx` in case the driver published in between. The driver does the mirror
+image: it writes `avail.idx`, then reads `avail_event` to decide whether to
+kick. Each side writes one location and then reads the other, so a full barrier
+is needed between the write and the read. Cloud Hypervisor used a release fence,
+which does not order a store before a later load, and the fix replaced it with a
+sequentially consistent one. If the device's re-read moves ahead of its write,
+the driver can publish after the re-read but read the old `avail_event`, so
+neither side acts and both end up waiting. I plant it as that reordering: the
+device re-reads `avail.idx` before writing `avail_event`.
+
+*Bug 2: arming from the wrong index.* Before the fix, rust-vmm armed
+`avail_event` with a fresh read of `avail.idx` instead of `next_avail`, the
+index up to which the device had actually processed the ring, and did not
+re-read the ring afterwards. If the driver publishes between the device's check
+of the ring and the read used to arm, the device arms past an entry it has not
+processed and goes to sleep, while the driver's kick check sees an `avail_event`
+that does not ask for a kick. The fix arms at `next_avail` and adds the re-read.
+Unlike bugs 1 and 3, this is a race under sequential consistency, so planting it
+needs no assumption about the memory model.
+
+*Bug 3: missing acquire between the index and the ring.* Firecracker read
+`avail.idx` and then the ring entry and descriptor it points to, with nothing
+ordering the second read after the first. On a weakly ordered architecture such
+as ARM the ring entry can be read first and be stale. I plant it as that
+reordering: the device reads the ring slot before `avail.idx`, and uses it if
+the index shows a new entry. The driver tags every descriptor with its request
+number, so the device detects the stale read as an out of range head or a
+descriptor carrying the wrong tag.
+
+*Bug 5: livelock in the drain loop.* The `vhost-device-sound` event queue
+handler never consumed descriptors, so after re-enabling notifications the
+re-read always found pending entries and the loop never exited. A livelocked run
+never reaches a terminal state, so the analysis in @sec:analytical cannot count
+it, and I leave this bug unplanted (@sec:future).
+
+= Checking the Harness <sec:harness-check>
+
+Before running any experiments, I checked the harness's exact probabilities
+against closed forms derived by hand for bug 4, which is simple enough to solve
+on paper. The bug is exposed exactly when the driver's first five steps (write
+the descriptor, the ring entry and `avail.idx`, read `avail_event`, and kick)
+all happen before the device's first step, its clear. None of these steps block,
+so both tasks stay enabled throughout, and each of the five scheduling decisions
+must pick the driver. This gives
+
+$
+  p_b^"uniform" = (1/2)^5 = 1/32, quad
+  p_b^"biased" (p) = p^5, quad
+  p_b^"sticky" (s) = s^4 / 2, quad
+  p_b^"PCT" (d) = 1/2 ((k - 4) / k)^(d - 1),
+$
+
+whatever the queue size and request count. Uniform and biased pick the driver
+with probability $1 \/ 2$ and $p$ at each of the five decisions. Sticky picks
+uniformly on the first step, since no task has run yet, and must then keep the
+driver four times in a row. Under PCT, the driver must start with the higher
+priority, which happens with probability $1 \/ 2$, and none of the $d - 1$
+change points may land on steps 1 to 4, since that would demote the driver
+before its kick. A change point at step 5 demotes it only after the kick, which
+is harmless, and if the device starts with the higher priority it clears first
+and no change point can undo that.
+
+The harness's exact $p_b$ matched each of these closed forms to within
+$10^(-12)$, for four combinations of queue size and request count, five values
+each of $p$ and $s$ between 0.1 and 0.9, and PCT depths 1 to 4. The same values
+appear in the full results: bug 4's $p_b$ under uniform is $1 \/ 32$ in every
+configuration, biased(0.95) gives $0.95^5 approx 0.774$, sticky(0.8) gives
+$0.8^4 \/ 2 = 0.2048$, and PCT at depth 1 gives exactly $1 \/ 2$ (@tab:results).
+
+= Validating the Exact Probabilities <sec:validation-details>
+
+The validation experiment covers every combination of queue size 2 or 4, 3 or 6
+requests, the four bugs, and nine schedulers: uniform, biased(0.25),
+biased(0.75), sticky(0.25), sticky(0.8) and PCT at depths 1 to 4, for 144
+combinations in total. For each, it runs consecutive seeds until 1000 runs have
+exposed the bug, up to a cap of 200 million runs, and estimates
+$hat(p)_b = 1000 \/ N$, where $N$ is the number of runs taken. Each run is
+capped at $k$ steps, which never truncates a run, since $k$ is the longest
+possible run. When the exact $p_b$ is zero, it instead runs one million seeds,
+all of which must finish cleanly.
+
+Running until a fixed number of failures $f$, rather than for a fixed number of
+runs, gives every estimate roughly the same relative precision, whatever $p_b$
+is. The number of runs $N$ needed for $f$ failures follows a negative binomial
+distribution. It is the sum of $f$ independent Geometric($p_b$) variables, one
+for the runs up to each failure, so by linearity of expectation and the
+additivity of variance for independent variables
+@harcholbalter2013performance[47--56],
+
+$
+  E[N] = f / p_b, quad "Var"(N) = (f (1 - p_b)) / p_b^2 .
+$
+
+The relative standard deviation of $N$ is therefore $sqrt("Var"(N)) \/ E[N] =
+sqrt((1 - p_b) \/ f)$, and since $hat(p)_b = f \/ N$, the relative standard
+error of $hat(p)_b$ is approximately the same,
+
+$
+  sigma_"rel" = sqrt((1 - p_b) / f) <= 1 / sqrt(1000) approx 3.2%,
+$
+
+which is largest for the smallest $p_b$ and falls to about 2.2% at $p_b = 0.5$.
+
+This matters because the exact values span almost five orders of magnitude, from
+$1.6 dot 10^(-5)$ to $0.5$. A fixed number of runs would give a very precise
+estimate of the largest and almost no failures at all for the smallest.
+
+12 of the 144 combinations have an exact $p_b$ of zero, all of them PCT at depth
+1 on bugs 1 to 3, and none of their one million runs failed. For the other 132,
+@tab:validation summarizes how far each estimate is from the exact value. Every
+estimate is within 7.1% of the exact $p_b$, and the mean signed error is
+$-0.3%$, so the estimates show no bias.
+
+To judge whether errors of this size are expected, I scale each one by its
+standard deviation, $z = (hat(p)_b - p_b) \/ (p_b sigma_"rel")$. The largest
+error is bug 3 under sticky(0.8) at a queue size of 2 with 6 requests, where
+$p_b = 0.03100$ and the 1000th failure came at run $N = 30129$, against an
+expected $E[N] = 1000 \/ 0.03100 approx 32261$:
+
+$
+  hat(p)_b = 1000 / 30129 approx 0.03319, quad
+  (hat(p)_b - p_b) / p_b approx 7.08%, \
+  sigma_"rel" = sqrt((1 - 0.03100) / 1000) approx 3.11%, quad
+  z approx 7.08 / 3.11 approx 2.27 .
+$
+
+Across all 132, this is the largest $|z|$, and 3 of 132 (2.3%) fall outside
+$plus.minus 1.96$, against the 5% expected by chance. The expected largest
+absolute value of 132 independent standard normal draws is about 2.8, so the
+errors are consistent with correct sampling. The exact solver and the harness
+therefore agree, and I use the exact values for every result that follows.
+
+#figure(
+  text(size: 0.9em, table(
+    columns: 4,
+    align: (left, right, right, right),
+    stroke: none,
+    inset: (x: 6pt, y: 4pt),
+    table.hline(),
+    table.header[*Scheduler*][*Combinations*][*Mean $|$error$|$*][*Max
+    $|$error$|$*],
+    table.hline(stroke: 0.5pt),
+    [uniform], [16], [2.0%], [6.2%],
+    [biased], [32], [2.4%], [5.6%],
+    [sticky], [32], [3.6%], [7.1%],
+    [PCT], [52], [2.0%], [6.4%],
+    table.hline(stroke: 0.5pt),
+    [all], [132], [2.5%], [7.1%],
+    table.hline(),
+  )),
+  caption: [Relative error $|hat(p)_b - p_b| \/ p_b$ of the sampled estimate,
+    over the 132 combinations with a non-zero exact $p_b$, with each estimate
+    taken from seeded runs until 1000 failures.],
+) <tab:validation>
 
 = Links <sec:links>
 
