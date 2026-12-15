@@ -1483,6 +1483,46 @@ a check of the model, and a planted wrap bug, such as an index compared with a
 plain comparison instead of wrapping arithmetic, would then have an exact $p_b$
 like the other bugs.
 
+= Conclusion <sec:conclusion>
+
+I planted four real virtqueue bugs into a sans-IO model of a split virtqueue and
+computed, exactly, the probability that a single run of each scheduler exposes
+each bug. Seeded runs of the same harness agreed with every exact value to
+within sampling error, so the answers to both research questions rest on exact
+probabilities rather than estimates.
+
+*Which scheduling algorithm exposes each bug with the highest probability in a
+single run, and does the answer depend on the bug or the configuration?*
+
+A skewed random schedule finds every bug best, but which way to skew depends on
+both the bug and the configuration. The best biased($p$) beat uniform in all 24
+combinations, by 2.3 to 24.8 times, but the best $p$ favoured the driver in 18
+of them and the device in the other 6, and biasing the wrong way can make a bug
+almost impossible to find. Sticky($s$) needs no such knowledge. Sticky(0.8) beat
+uniform in every combination, by 1.2 to 6.6 times, which makes it the better
+default when the bug is unknown. PCT, even at a bug's own depth, beat uniform in
+only 11 of the 24 combinations, mostly for the depth 1 bug. Its $d - 1$
+preemptions are fixed however long a run is, while a random scheduler gets a
+fresh chance at every step.
+
+*PCT guarantees a lower bound on that probability. How far is the true
+probability above the bound, and what makes it loose?*
+
+At a bug's own depth, not far. With two threads, the ratio between PCT's exact
+$p_b$ and its bound counts the priority orders and change points that expose the
+bug, and it was never more than 26 in any configuration I ran, and exactly 1 for
+bugs 3 and 4 at a queue size of 2. The looseness comes from the depth. Each
+change point beyond the bug's depth divides the bound by $k$ while barely
+changing $p_b$, so one extra depth already puts the bound 114 to 1,763 times too
+low, and at depth 4 the gap reaches 18.8 million. Since a tester does not know a
+bug's depth in advance, and must therefore pick $d$ high enough to be safe, in
+practice the bound says little about how many runs a bug needs.
+
+These results hold for the model, within the limits in @sec:limitations. Two
+extensions in @sec:future, detecting livelocks and starting runs near the index
+wrap, would let the same exact analysis cover the two kinds of bugs it currently
+cannot express.
+
 #bibliography(
   "references.bib",
   title: "References",
